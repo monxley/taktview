@@ -70,6 +70,7 @@
           <li><span class="swatch idle"></span>idle</li>
           <li><span class="swatch absent"></span>absent</li>
           <li><span class="swatch phone"></span>phone</li>
+          <li><span class="swatch intrusion"></span>danger</li>
         </ul>
       </div>
       <div class="timeline-axis" id="timeline-axis" aria-hidden="true"></div>
@@ -116,6 +117,12 @@
         </div>
         <form id="zone-form" class="zone-form">
           <label>Zone name <input id="zone-name" name="name" type="text" autocomplete="off"></label>
+          <label>Zone type
+            <select id="zone-type">
+              <option value="workstation">workstation</option>
+              <option value="danger_zone">danger_zone</option>
+            </select>
+          </label>
           <label>Present after (s) <input id="zone-present" name="present" type="number" min="0" step="0.5"></label>
           <label>Absent after (s) <input id="zone-absent" name="absent" type="number" min="0" step="0.5"></label>
           <label>Phone after (s) <input id="zone-phone" name="phone" type="number" min="0" step="0.5"></label>
@@ -156,7 +163,7 @@
         <div class="preview-box"><img id="wizard-preview" alt="Camera preview"></div>
       </div>
       <div id="wizard-step-2" hidden>
-        <p class="hint">Drag a rectangle on the preview, or use the demo desks.</p>
+        <p class="hint">Drag a rectangle on the preview, or use the demo desks and danger aisle.</p>
         <canvas id="wizard-canvas" width="640" height="360"></canvas>
         <label>Desk name <input id="wizard-desk" type="text" value="Bench 1"></label>
         <label>Operator label <input id="wizard-operator" type="text"></label>

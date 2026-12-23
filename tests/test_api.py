@@ -41,7 +41,7 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
 
         stations = client.get("/api/stations")
         assert stations.status_code == 200
-        assert len(stations.json()["stations"]) == 2
+        assert len(stations.json()["stations"]) == 3
 
         events = client.get("/api/events")
         assert events.status_code == 200
@@ -58,7 +58,7 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
         assert timeline.status_code == 200
         body = timeline.json()
         assert "window_start" in body
-        assert len(body["stations"]) == 2
+        assert len(body["stations"]) == 3
 
         current = client.get("/api/config").json()
         station = current["stations"][0]

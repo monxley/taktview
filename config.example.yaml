@@ -23,8 +23,12 @@ object_counter:
 detector:
   # mock: deterministic demo detections (default, no weights)
   # motion: OpenCV background-subtraction baseline
-  # onnx: Apache-2.0 COCO ONNX model (RF-DETR Nano/Small/Medium/Large, D-FINE, RT-DETR)
+  # onnx / rfdetr / dfine / rtdetr: Apache-2.0 COCO ONNX model
+  # RF-DETR variants: nano, small, medium, large only (not Atto/Femto/Pico/XL/2XL)
   backend: mock
+  preset: custom
+  variant: ""
+  provider: cpu
   onnx_path: models/detector.onnx
   onnx_sha256: ""
   confidence: 0.45
@@ -53,6 +57,7 @@ stations:
   - id: station-a
     name: Assembly A
     camera_id: cam-demo
+    zone_type: workstation
     polygon:
       - [0.06, 0.18]
       - [0.48, 0.18]
@@ -67,6 +72,7 @@ stations:
   - id: station-b
     name: Pack-out B
     camera_id: cam-demo
+    zone_type: workstation
     polygon:
       - [0.52, 0.18]
       - [0.94, 0.18]
@@ -78,3 +84,18 @@ stations:
     idle_after_s: 5.0
     motion_threshold: 0.015
     alert_cooldown_s: 20.0
+  - id: danger-aisle
+    name: Aisle danger zone
+    camera_id: cam-demo
+    zone_type: danger_zone
+    polygon:
+      - [0.40, 0.74]
+      - [0.60, 0.74]
+      - [0.60, 0.98]
+      - [0.40, 0.98]
+    present_after_s: 1.0
+    absent_after_s: 2.0
+    phone_after_s: 3.0
+    idle_after_s: 5.0
+    motion_threshold: 0.015
+    alert_cooldown_s: 8.0

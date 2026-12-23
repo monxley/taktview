@@ -9,7 +9,7 @@ from collections.abc import Callable
 import httpx
 
 from taktview.config import AlertConfig
-from taktview.models import StationState
+from taktview.models import EventState
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ class AlertDispatcher:
         self.config = config
         self._clock = clock
         self._http_post = http_post or httpx.post
-        self._last_sent: dict[tuple[str, StationState], float] = {}
+        self._last_sent: dict[tuple[str, str], float] = {}
         self.sent: list[dict[str, str]] = []
 
     def telegram_configured(self) -> bool:
@@ -39,11 +39,11 @@ class AlertDispatcher:
         self,
         station_id: str,
         station_name: str,
-        state: StationState,
+        state: EventState,
         cooldown_s: float,
         camera_id: str,
     ) -> bool:
-        if state == "active":
+        if state in {"active", "clear"}:
             return False
         now = self._clock()
         key = (station_id, state)
@@ -56,7 +56,11 @@ class AlertDispatcher:
             "station_name": station_name,
             "camera_id": camera_id,
             "state": state,
-            "text": f"Taktview: {station_name} is {state}",
+            "text": (
+                f"Taktview: danger zone intrusion at {station_name}"
+                if state == "danger_zone_intrusion"
+                else f"Taktview: {station_name} is {state}"
+            ),
         }
         self._dispatch(payload)
         return True

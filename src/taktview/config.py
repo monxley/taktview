@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from taktview.privacy import PrivacyViolation, ensure_privacy_mode
 
-DetectorBackend = Literal["mock", "demo", "motion", "onnx"]
+DetectorBackend = Literal["mock", "demo", "motion", "onnx", "rfdetr", "dfine", "rtdetr"]
+DetectorPreset = Literal["custom", "rfdetr", "dfine", "rtdetr"]
+DetectorProvider = Literal["cpu", "openvino", "cuda"]
+RfDetrVariant = Literal["nano", "small", "medium", "large"]
+ZoneType = Literal["workstation", "danger_zone"]
+FORBIDDEN_RFDETR_VARIANTS = frozenset({"atto", "femto", "pico", "xl", "2xl", "xxl"})
 
 
 class ReconnectConfig(BaseModel):
@@ -48,6 +53,7 @@ class StationConfig(BaseModel):
     name: str = Field(min_length=1)
     camera_id: str = Field(min_length=1)
     polygon: list[tuple[float, float]]
+    zone_type: ZoneType = "workstation"
     present_after_s: float = Field(default=2.0, ge=0)
     absent_after_s: float = Field(default=60.0, ge=0)
     phone_after_s: float = Field(default=12.0, ge=0)
@@ -91,11 +97,34 @@ class ObjectCounterConfig(BaseModel):
 
 class DetectorConfig(BaseModel):
     backend: DetectorBackend = "mock"
+    preset: DetectorPreset = "custom"
+    variant: str = ""
+    provider: DetectorProvider = "cpu"
     onnx_path: str = "models/detector.onnx"
     onnx_sha256: str = ""
     confidence: float = Field(default=0.45, ge=0.0, le=1.0)
     person_class_ids: list[int] = Field(default_factory=lambda: [0])
     phone_class_ids: list[int] = Field(default_factory=lambda: [67])
+
+    @model_validator(mode="after")
+    def validate_onnx_preset(self) -> DetectorConfig:
+        backend = self.backend
+        preset = self.preset
+        if backend in {"rfdetr", "dfine", "rtdetr"}:
+            preset = backend
+            object.__setattr__(self, "preset", preset)
+        variant = self.variant.strip().lower()
+        object.__setattr__(self, "variant", variant)
+        if variant in FORBIDDEN_RFDETR_VARIANTS:
+            raise ValueError(
+                f"RF-DETR variant '{variant}' is PML 1.0, not Apache-2.0. "
+                "Use nano, small, medium, or large only."
+            )
+        if preset == "rfdetr" and variant and variant not in {"nano", "small", "medium", "large"}:
+            raise ValueError("RF-DETR variant must be nano, small, medium, or large")
+        if backend in {"onnx", "rfdetr", "dfine", "rtdetr"} and not self.onnx_path.strip():
+            raise ValueError("onnx_path is required for the ONNX detector")
+        return self
 
 
 class TelegramAlertConfig(BaseModel):

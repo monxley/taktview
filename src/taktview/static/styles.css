@@ -125,6 +125,7 @@ main {
 .swatch.idle { background: var(--idle); }
 .swatch.absent { background: var(--absent); }
 .swatch.phone { background: var(--phone); }
+.swatch.intrusion { background: var(--absent); }
 
 .timeline-axis {
   position: relative;
@@ -180,6 +181,9 @@ main {
 .timeline-seg.idle { background: var(--idle); }
 .timeline-seg.absent { background: var(--absent); }
 .timeline-seg.phone { background: var(--phone); }
+.timeline-seg.clear { background: var(--steel); }
+.timeline-seg.intrusion { background: var(--absent); }
+.timeline-seg.danger_zone_intrusion { background: var(--absent); }
 
 .timeline-tooltip {
   position: fixed;
@@ -234,6 +238,8 @@ main {
 .station-card[data-state="absent"] { border-left-color: var(--absent); }
 .station-card[data-state="idle"] { border-left-color: var(--idle); }
 .station-card[data-state="phone"] { border-left-color: var(--phone); }
+.station-card[data-state="clear"] { border-left-color: var(--steel); }
+.station-card[data-state="intrusion"] { border-left-color: var(--absent); }
 
 .station-card h3 {
   margin: 0 0 0.35rem;
@@ -253,6 +259,8 @@ main {
 .station-card[data-state="absent"] .state-pill { color: var(--absent); }
 .station-card[data-state="idle"] .state-pill { color: var(--idle); }
 .station-card[data-state="phone"] .state-pill { color: var(--phone); }
+.station-card[data-state="clear"] .state-pill { color: var(--steel); }
+.station-card[data-state="intrusion"] .state-pill { color: var(--absent); }
 
 .meta-line {
   color: var(--muted);
@@ -442,6 +450,7 @@ footer {
   display: grid;
   place-items: center;
   padding: 1rem;
+  overflow: auto;
   z-index: 8;
 }
 
@@ -451,6 +460,8 @@ footer {
 
 .wizard-card {
   width: min(52rem, 100%);
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
   background: var(--panel);
   border: 1px solid var(--line);
   padding: 1rem;

@@ -5,8 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-StationState = Literal["active", "absent", "idle", "phone"]
-STATION_STATES: tuple[StationState, ...] = ("active", "absent", "idle", "phone")
+StationState = Literal["active", "absent", "idle", "phone", "clear", "intrusion"]
+STATION_STATES: tuple[StationState, ...] = (
+    "active",
+    "absent",
+    "idle",
+    "phone",
+    "clear",
+    "intrusion",
+)
+WORKSTATION_STATES: tuple[StationState, ...] = ("active", "absent", "idle", "phone")
+EventState = StationState | Literal["danger_zone_intrusion"]
+ZoneType = Literal["workstation", "danger_zone"]
 
 
 @dataclass(frozen=True)
@@ -35,6 +45,9 @@ class StationStatus:
     occupied: bool
     phone: bool
     motion: float
+    zone_type: ZoneType = "workstation"
+    takt_s: float | None = None
+    last_cycle_s: float | None = None
 
 
 @dataclass
@@ -54,6 +67,6 @@ class EventRecord:
     timestamp: str
     camera_id: str
     station_id: str
-    state: StationState
+    state: EventState
     duration_s: float
     metadata: dict[str, Any] = field(default_factory=dict)

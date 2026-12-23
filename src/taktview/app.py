@@ -76,6 +76,7 @@ class StationPayload(BaseModel):
     name: str
     camera_id: str
     polygon: list[tuple[float, float]]
+    zone_type: str = "workstation"
     present_after_s: float = 2.0
     absent_after_s: float = 60.0
     phone_after_s: float = 12.0

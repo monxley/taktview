@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import cv2
 import numpy as np
@@ -89,6 +89,26 @@ def verify_sha256(path: Path, expected: str) -> None:
         raise ValueError(f"SHA-256 mismatch for {path}: expected {expected}, got {actual}")
 
 
+def resolve_providers(provider: str) -> list[str]:
+    """Map cpu/openvino/cuda to ONNX Runtime providers, falling back to CPU."""
+    import onnxruntime as ort
+
+    available = set(ort.get_available_providers())
+    requested = provider.strip().lower() or "cpu"
+    wanted = {
+        "cpu": ["CPUExecutionProvider"],
+        "cuda": ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        "openvino": ["OpenVINOExecutionProvider", "CPUExecutionProvider"],
+    }.get(requested, ["CPUExecutionProvider"])
+    selected = [name for name in wanted if name in available]
+    if not selected:
+        logger.warning("ONNX provider %s is unavailable; using CPUExecutionProvider", requested)
+        return ["CPUExecutionProvider"]
+    if requested != "cpu" and wanted[0] not in selected:
+        logger.warning("ONNX provider %s is unavailable; using %s", requested, selected[0])
+    return selected
+
+
 class OnnxDetector:
     """COCO-class ONNX detector for Apache-2.0 exports (RF-DETR / D-FINE / RT-DETR).
 
@@ -100,19 +120,26 @@ class OnnxDetector:
 
     name = "onnx"
 
-    def __init__(self, config: DetectorConfig) -> None:
-        import onnxruntime as ort
-
-        path = Path(config.onnx_path)
-        if not path.exists():
-            raise FileNotFoundError(
-                f"ONNX model not found at {path}. Export an Apache-2.0 detector "
-                "(RF-DETR Nano/Small/Medium/Large, D-FINE, or RT-DETR). "
-                "Do not use Ultralytics YOLO weights (AGPL-3.0)."
-            )
-        verify_sha256(path, config.onnx_sha256)
+    def __init__(self, config: DetectorConfig, session: Any | None = None) -> None:
         self.config = config
-        self.session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        if session is None:
+            import onnxruntime as ort
+
+            path = Path(config.onnx_path)
+            preset = config.preset if config.preset != "custom" else config.backend
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"ONNX model not found at {path}. Export an Apache-2.0 detector "
+                    f"({preset}: RF-DETR Nano/Small/Medium/Large, D-FINE, or RT-DETR). "
+                    "Do not use RF-DETR Atto/Femto/Pico/XL/2XL (PML 1.0) or "
+                    "Ultralytics YOLO weights (AGPL-3.0)."
+                )
+            verify_sha256(path, config.onnx_sha256)
+            self.session = ort.InferenceSession(
+                str(path), providers=resolve_providers(config.provider)
+            )
+        else:
+            self.session = session
         self.input_name = self.session.get_inputs()[0].name
         shape = self.session.get_inputs()[0].shape
         self.input_h = int(shape[2]) if isinstance(shape[2], int) else 640
@@ -315,6 +342,6 @@ def build_detector(config: DetectorConfig, station_ids: list[str] | None = None)
         return MockDetector(station_ids=station_ids)
     if backend == "motion":
         return MotionDetector()
-    if backend == "onnx":
+    if backend in {"onnx", "rfdetr", "dfine", "rtdetr"}:
         return OnnxDetector(config)
     raise ValueError(f"unknown detector backend: {backend}")

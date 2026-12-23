@@ -25,7 +25,7 @@ def test_mock_detector_emits_person_and_phone() -> None:
 
 
 def test_scene_detections_match_absent_window() -> None:
-    detections = scene_detections(20.0, ["station-a"])
+    detections = scene_detections(19.0, ["station-a"])
     assert detections == []
 
 

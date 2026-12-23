@@ -54,6 +54,14 @@ def actor_for_station(station_id: str, elapsed_s: float) -> Actor:
     return Actor(station_id, True, True, False, box, None)
 
 
+AISLE_BBOX = (0.44, 0.78, 0.56, 0.96)
+
+
+def aisle_occupied(elapsed_s: float) -> bool:
+    """Scripted walk through the demo danger aisle every 16 seconds."""
+    return 4.0 <= (elapsed_s % 16.0) < 10.0
+
+
 def scene_detections(elapsed_s: float, station_ids: list[str] | None = None) -> list[Detection]:
     ids = station_ids or ["station-a", "station-b"]
     detections: list[Detection] = []
@@ -67,6 +75,8 @@ def scene_detections(elapsed_s: float, station_ids: list[str] | None = None) -> 
             detections.append(Detection(label="person", confidence=0.99, bbox=bbox))
         if actor.phone and actor.phone_bbox is not None:
             detections.append(Detection(label="cell phone", confidence=0.97, bbox=actor.phone_bbox))
+    if aisle_occupied(elapsed_s):
+        detections.append(Detection(label="person", confidence=0.98, bbox=AISLE_BBOX))
     return detections
 
 
@@ -89,6 +99,9 @@ def render_frame(
         kit = kit_bbox(station_id, elapsed_s)
         if kit is not None:
             _draw_kit(frame, kit)
+    _draw_bench(frame, 0.40, 0.74, 0.60, 0.98, (48, 36, 36))
+    if aisle_occupied(elapsed_s):
+        _draw_worker(frame, AISLE_BBOX, working=False, t=elapsed_s)
     return frame
 
 

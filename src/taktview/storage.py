@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from taktview.models import STATION_STATES, EventRecord, StationState
+from taktview.models import WORKSTATION_STATES, EventRecord, EventState
 from taktview.security import csv_safe
 
 SCHEMA = """
@@ -252,21 +252,25 @@ class EventStore:
                 continue
             bucket = stations.setdefault(
                 sid,
-                {f"{state}_s": 0.0 for state in STATION_STATES} | {"phone_events": 0.0},
+                {f"{state}_s": 0.0 for state in WORKSTATION_STATES}
+                | {"phone_events": 0.0, "danger_intrusions": 0.0},
             )
             state = event["state"]
             raw_duration = event.get("duration_s")
             if raw_duration is None:
                 continue
-            if state in STATION_STATES:
+            if state in WORKSTATION_STATES:
                 bucket[f"{state}_s"] += float(raw_duration)
             if state == "phone":
                 bucket["phone_events"] += 1.0
+            if state == "danger_zone_intrusion":
+                bucket["danger_intrusions"] += 1.0
         rollup = []
-        totals = {f"{state}_s": 0.0 for state in STATION_STATES}
+        totals = {f"{state}_s": 0.0 for state in WORKSTATION_STATES}
         phone_events = 0.0
+        danger_intrusions = 0.0
         for sid, bucket in stations.items():
-            observed = sum(bucket[f"{state}_s"] for state in STATION_STATES)
+            observed = sum(bucket[f"{state}_s"] for state in WORKSTATION_STATES)
             util = (bucket["active_s"] / observed * 100.0) if observed > 0 else 0.0
             rollup.append(
                 {
@@ -276,9 +280,10 @@ class EventStore:
                     "utilization_pct": round(util, 2),
                 }
             )
-            for state in STATION_STATES:
+            for state in WORKSTATION_STATES:
                 totals[f"{state}_s"] += bucket[f"{state}_s"]
             phone_events += bucket["phone_events"]
+            danger_intrusions += bucket["danger_intrusions"]
         observed_all = sum(totals.values())
         util_all = (totals["active_s"] / observed_all * 100.0) if observed_all > 0 else 0.0
         return {
@@ -286,6 +291,7 @@ class EventStore:
             "totals": {
                 **totals,
                 "phone_events": phone_events,
+                "danger_intrusions": danger_intrusions,
                 "observed_s": observed_all,
                 "utilization_pct": round(util_all, 2),
             },
@@ -299,7 +305,7 @@ def utc_now_iso() -> str:
 def make_event(
     camera_id: str,
     station_id: str,
-    state: StationState,
+    state: EventState,
     duration_s: float,
     metadata: dict[str, Any] | None = None,
 ) -> EventRecord:

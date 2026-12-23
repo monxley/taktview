@@ -1,5 +1,6 @@
 const state = {
   config: null,
+  stations: null,
   cameraId: null,
   selectedId: null,
   drawing: false,
@@ -84,6 +85,7 @@ function selectedStation() {
 
 function fillForm(station) {
   $("zone-name").value = station ? station.name : "";
+  $("zone-type").value = station && station.zone_type ? station.zone_type : "workstation";
   $("zone-present").value = station ? station.present_after_s : "";
   $("zone-absent").value = station ? station.absent_after_s : "";
   $("zone-phone").value = station ? station.phone_after_s : "";
@@ -121,14 +123,20 @@ function draw() {
     ctx.drawImage(state.image, 0, 0, canvas.width, canvas.height);
   }
   for (const station of stationsForCamera()) {
-    drawPolygon(station.polygon, station.id === state.selectedId, station.name);
+    drawPolygon(
+      station.polygon,
+      station.id === state.selectedId,
+      station.name,
+      false,
+      station.zone_type === "danger_zone",
+    );
   }
   if (state.draft.length) {
     drawPolygon(state.draft, true, "new zone", true);
   }
 }
 
-function drawPolygon(polygon, selected, label, draft) {
+function drawPolygon(polygon, selected, label, draft, danger) {
   if (!polygon.length) return;
   ctx.beginPath();
   polygon.forEach(([x, y], idx) => {
@@ -138,10 +146,14 @@ function drawPolygon(polygon, selected, label, draft) {
     else ctx.lineTo(px, py);
   });
   if (!draft || polygon.length > 2) ctx.closePath();
-  ctx.strokeStyle = selected ? "#d7dee3" : "#6d8ea3";
+  ctx.strokeStyle = danger ? "#c4514a" : selected ? "#d7dee3" : "#6d8ea3";
   ctx.lineWidth = selected ? 2.5 : 1.5;
   ctx.stroke();
-  ctx.fillStyle = selected ? "rgba(109, 142, 163, 0.18)" : "rgba(109, 142, 163, 0.08)";
+  ctx.fillStyle = danger
+    ? "rgba(196, 81, 74, 0.16)"
+    : selected
+      ? "rgba(109, 142, 163, 0.18)"
+      : "rgba(109, 142, 163, 0.08)";
   if (!draft || polygon.length > 2) ctx.fill();
   polygon.forEach(([x, y]) => {
     ctx.fillStyle = "#e6eaed";
@@ -192,8 +204,10 @@ function renderStations(payload) {
     card.dataset.state = station.state;
     card.querySelector("h3").textContent = station.name;
     card.querySelector(".state-pill").textContent = station.state;
+    const takt = station.takt_s == null ? "—" : formatSeconds(station.takt_s);
+    const last = station.last_cycle_s == null ? "—" : formatSeconds(station.last_cycle_s);
     card.querySelector(".meta-line").textContent =
-      `${station.station_id} · ${formatSeconds(station.duration_s)} in state`;
+      `${station.station_id} · ${formatSeconds(station.duration_s)} in state · takt ${takt} · last ${last}`;
   }
   for (const card of [...grid.querySelectorAll(".station-card")]) {
     if (!seen.has(card.dataset.id)) card.remove();
@@ -319,6 +333,7 @@ async function refreshLive() {
       fetchJson("/api/objects"),
       fetchJson("/api/object-counts"),
     ]);
+    state.stations = stations;
     renderStations(stations);
     renderEvents(events.events);
     renderTimeline(timeline);
@@ -354,6 +369,7 @@ function applyForm() {
     return;
   }
   station.name = $("zone-name").value.trim();
+  station.zone_type = $("zone-type").value || "workstation";
   station.present_after_s = Number($("zone-present").value);
   station.absent_after_s = Number($("zone-absent").value);
   station.phone_after_s = Number($("zone-phone").value);
@@ -411,6 +427,7 @@ function closeDraft() {
     id,
     name: $("zone-name").value.trim() || "New zone",
     camera_id: state.cameraId,
+    zone_type: $("zone-type").value || "workstation",
     polygon: state.draft.map(([x, y]) => [x, y]),
     present_after_s: Number($("zone-present").value) || 2,
     absent_after_s: Number($("zone-absent").value) || 60,
@@ -562,6 +579,22 @@ function renderObjects(objects, counts) {
   grand.appendChild(value);
   grand.appendChild(label);
   totals.appendChild(grand);
+  const taktCard = document.createElement("li");
+  const taktValue = document.createElement("span");
+  taktValue.className = "kpi-value";
+  const stations = (state.stations && state.stations.stations) || [];
+  const taktValues = stations
+    .filter((station) => station.zone_type !== "danger_zone" && station.takt_s != null)
+    .map((station) => station.takt_s);
+  taktValue.textContent = taktValues.length
+    ? formatSeconds(taktValues.reduce((sum, item) => sum + item, 0) / taktValues.length)
+    : "—";
+  const taktLabel = document.createElement("span");
+  taktLabel.className = "kpi-label";
+  taktLabel.textContent = "Rolling takt";
+  taktCard.appendChild(taktValue);
+  taktCard.appendChild(taktLabel);
+  totals.appendChild(taktCard);
   for (const row of counts.totals || []) {
     const item = document.createElement("li");
     const total = document.createElement("span");
@@ -628,15 +661,68 @@ function showWizard(open) {
   $("wizard").hidden = !open;
 }
 
+function demoWizardStations() {
+  return [
+    {
+      id: "station-a",
+      name: "Assembly A",
+      camera_id: "cam-demo",
+      zone_type: "workstation",
+      polygon: [[0.06, 0.18], [0.48, 0.18], [0.48, 0.88], [0.06, 0.88]],
+    },
+    {
+      id: "station-b",
+      name: "Pack-out B",
+      camera_id: "cam-demo",
+      zone_type: "workstation",
+      polygon: [[0.52, 0.18], [0.94, 0.18], [0.94, 0.88], [0.52, 0.88]],
+    },
+    {
+      id: "danger-aisle",
+      name: "Aisle danger zone",
+      camera_id: "cam-demo",
+      zone_type: "danger_zone",
+      polygon: [[0.40, 0.74], [0.60, 0.74], [0.60, 0.98], [0.40, 0.98]],
+      present_after_s: 1.0,
+      absent_after_s: 2.0,
+      alert_cooldown_s: 8.0,
+    },
+  ];
+}
+
 function drawWizardCanvas() {
   const canvas = $("wizard-canvas");
   const preview = $("wizard-preview");
-  if (!canvas || !preview || !preview.src) return;
+  if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const image = new Image();
-  image.onload = () => {
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const paint = (image) => {
+    ctx.fillStyle = "#0f1214";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (image) ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const zones = wizard.stations || demoWizardStations();
+    for (const zone of zones) {
+      ctx.beginPath();
+      zone.polygon.forEach(([x, y], idx) => {
+        const px = x * canvas.width;
+        const py = y * canvas.height;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = zone.zone_type === "danger_zone" ? "#c4514a" : "#6d8ea3";
+      ctx.stroke();
+      ctx.fillStyle = zone.zone_type === "danger_zone"
+        ? "rgba(196, 81, 74, 0.16)"
+        : "rgba(109, 142, 163, 0.12)";
+      ctx.fill();
+    }
   };
+  if (!preview || !preview.src) {
+    paint(null);
+    return;
+  }
+  const image = new Image();
+  image.onload = () => paint(image);
   image.src = preview.src;
 }
 
@@ -657,8 +743,9 @@ $("btn-wizard").addEventListener("click", () => {
 $("wizard-back").addEventListener("click", () => setWizardStep(Math.max(1, wizard.step - 1)));
 $("wizard-next").addEventListener("click", () => setWizardStep(Math.min(3, wizard.step + 1)));
 $("btn-demo-desks").addEventListener("click", () => {
-  wizard.stations = null;
-  $("wizard-status").textContent = "Demo desks will be used.";
+  wizard.stations = demoWizardStations();
+  $("wizard-status").textContent = "Demo desks and danger aisle will be used.";
+  drawWizardCanvas();
 });
 $("btn-test-camera").addEventListener("click", async () => {
   try {

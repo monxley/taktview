@@ -57,6 +57,18 @@ class Metrics:
             ["camera_id", "station_id", "object_name"],
             registry=self.registry,
         )
+        self.danger_intrusions = Counter(
+            "taktview_danger_zone_intrusions_total",
+            "Anonymized danger-zone intrusion events",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.takt_seconds = Gauge(
+            "taktview_takt_seconds",
+            "Rolling takt / cycle time in seconds",
+            ["station_id"],
+            registry=self.registry,
+        )
         self._seen_errors: dict[str, int] = {}
         self._seen_reconnects: dict[str, int] = {}
 
@@ -99,6 +111,14 @@ class Metrics:
         self.objects_present.labels(
             camera_id=camera_id, station_id=station_id, object_name=object_name
         ).set(present)
+
+    def add_danger_intrusion(self, station_id: str) -> None:
+        self.danger_intrusions.labels(station_id=station_id).inc()
+
+    def set_takt_seconds(self, station_id: str, takt_s: float | None) -> None:
+        if takt_s is None:
+            return
+        self.takt_seconds.labels(station_id=station_id).set(takt_s)
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

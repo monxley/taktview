@@ -16,6 +16,7 @@ from taktview.capture import OpenCapture, ReconnectingCapture, SyntheticHandle, 
 from taktview.catalog import ObjectCatalog
 from taktview.config import AppConfig, StationConfig, source_kind
 from taktview.counter import CountTracker
+from taktview.danger import DangerZoneTracker
 from taktview.detector import Detector, build_detector
 from taktview.geometry import bbox_center, detection_in_zone
 from taktview.matcher import ObjectMatcher, build_matcher
@@ -26,6 +27,7 @@ from taktview.secrets import CameraSecrets
 from taktview.state_machine import StationStateMachine
 from taktview.storage import EventStore, make_event
 from taktview.synthetic import render_kit_reference
+from taktview.takt import TaktTracker
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +91,7 @@ class Pipeline:
             for station in config.stations
         }
 
-        station_ids = [s.id for s in config.stations]
+        station_ids = [s.id for s in config.stations if s.zone_type == "workstation"]
         if detector is not None:
             self.detector = detector
         else:
@@ -112,8 +114,16 @@ class Pipeline:
         }
         now = self._clock()
         self.machines: dict[str, StationStateMachine] = {
-            station.id: StationStateMachine(station, now) for station in config.stations
+            station.id: StationStateMachine(station, now)
+            for station in config.stations
+            if station.zone_type == "workstation"
         }
+        self.danger_zones: dict[str, DangerZoneTracker] = {
+            station.id: DangerZoneTracker(station, now)
+            for station in config.stations
+            if station.zone_type == "danger_zone"
+        }
+        self.takt = TaktTracker()
         if autostart:
             self.start()
 
@@ -158,6 +168,9 @@ class Pipeline:
             for station in stations:
                 if station.camera_id != camera.id:
                     continue
+                if station.zone_type == "danger_zone":
+                    self._update_danger_zone(station, detections, now)
+                    continue
                 self._update_station(station, detections, now)
                 self._update_objects(station, frame, now, elapsed)
         self.last_tick_at = time.time()
@@ -186,7 +199,28 @@ class Pipeline:
             stations = list(self.config.stations)
             machines = dict(self.machines)
         result: list[StationStatus] = []
+        danger = dict(self.danger_zones)
         for station in stations:
+            takt_s, last_cycle_s = self.takt.snapshot(station.id)
+            if station.zone_type == "danger_zone":
+                tracker = danger[station.id]
+                result.append(
+                    StationStatus(
+                        station_id=station.id,
+                        camera_id=station.camera_id,
+                        name=station.name,
+                        state=tracker.state,  # type: ignore[arg-type]
+                        state_since=tracker.state_entered_at,
+                        duration_s=tracker.duration_s(now),
+                        occupied=tracker.occupied,
+                        phone=False,
+                        motion=0.0,
+                        zone_type="danger_zone",
+                        takt_s=takt_s,
+                        last_cycle_s=last_cycle_s,
+                    )
+                )
+                continue
             machine = machines[station.id]
             obs = machine.last_observation
             result.append(
@@ -200,6 +234,9 @@ class Pipeline:
                     occupied=obs.occupied,
                     phone=obs.phone,
                     motion=obs.motion,
+                    zone_type="workstation",
+                    takt_s=takt_s,
+                    last_cycle_s=last_cycle_s,
                 )
             )
         return result
@@ -252,7 +289,9 @@ class Pipeline:
             )
             for camera in config.cameras
         }
-        station_ids = [station.id for station in config.stations]
+        station_ids = [
+            station.id for station in config.stations if station.zone_type == "workstation"
+        ]
         try:
             self.detector = build_detector(config.detector, station_ids=station_ids)
             self.detector_error = None
@@ -270,15 +309,24 @@ class Pipeline:
         now = self._clock()
         with self._lock:
             self.config.stations = stations
-            existing = set(self.machines)
+            existing = set(self.machines) | set(self.danger_zones)
             incoming = {s.id for s in stations}
             for station in stations:
+                if station.zone_type == "danger_zone":
+                    if station.id in self.danger_zones:
+                        self.danger_zones[station.id].station = station
+                    else:
+                        self.danger_zones[station.id] = DangerZoneTracker(station, now)
+                    self.machines.pop(station.id, None)
+                    continue
                 if station.id in self.machines:
                     self.machines[station.id].station = station
                 else:
                     self.machines[station.id] = StationStateMachine(station, now)
+                self.danger_zones.pop(station.id, None)
             for stale in existing - incoming:
                 self.machines.pop(stale, None)
+                self.danger_zones.pop(stale, None)
                 self._centroids.pop(stale, None)
                 self._centroid_at.pop(stale, None)
                 self.trackers.pop(stale, None)
@@ -297,6 +345,8 @@ class Pipeline:
         with self._lock:
             stations = list(self.config.stations)
         for station in stations:
+            if station.zone_type == "danger_zone":
+                continue
             machine = self.machines.get(station.id)
             if machine is None:
                 continue
@@ -366,6 +416,9 @@ class Pipeline:
             centroid=centroid,
         )
         machine = self.machines[station.id]
+        self.takt.mark_occupied(station.id, now, occupied)
+        takt_s, _last = self.takt.snapshot(station.id)
+        self.metrics.set_takt_seconds(station.id, takt_s)
         transition = machine.update(now, observation)
         self.metrics.set_station_state(station.id, machine.state)
         if transition is None:
@@ -384,6 +437,37 @@ class Pipeline:
             station.id,
             station.name,
             machine.state,
+            station.alert_cooldown_s,
+            station.camera_id,
+        )
+
+    def _update_danger_zone(
+        self, station: StationConfig, detections: list[Detection], now: float
+    ) -> None:
+        polygon = [(float(x), float(y)) for x, y in station.polygon]
+        occupied = any(
+            det.label == "person" and detection_in_zone(det, polygon) for det in detections
+        )
+        tracker = self.danger_zones.setdefault(station.id, DangerZoneTracker(station, now))
+        tracker.station = station
+        transition = tracker.update(now, occupied)
+        self.metrics.set_station_state(station.id, tracker.state)  # type: ignore[arg-type]
+        if transition is None or not transition.entered:
+            return
+        self.store.insert(
+            make_event(
+                station.camera_id,
+                station.id,
+                "danger_zone_intrusion",
+                transition.duration_s,
+                {"zone_type": "danger_zone"},
+            )
+        )
+        self.metrics.add_danger_intrusion(station.id)
+        self.alerts.maybe_alert(
+            station.id,
+            station.name,
+            "danger_zone_intrusion",
             station.alert_cooldown_s,
             station.camera_id,
         )
@@ -461,6 +545,9 @@ class Pipeline:
                 item.dwell_s,
             )
             self.metrics.add_object_count(station.camera_id, station.id, item.object_name)
+            self.takt.mark_object_exit(station.id, now)
+            takt_s, _last = self.takt.snapshot(station.id)
+            self.metrics.set_takt_seconds(station.id, takt_s)
             del names
 
 

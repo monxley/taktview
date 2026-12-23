@@ -56,7 +56,13 @@ def test_demo_pipeline_end_to_end(config_path: Path) -> None:
     for event in events:
         assert set(event) >= {"timestamp", "camera_id", "station_id", "state", "duration_s"}
         assert "face" not in event["metadata"]
-        assert event["state"] in {"active", "absent", "idle", "phone"}
+        assert event["state"] in {
+            "active",
+            "absent",
+            "idle",
+            "phone",
+            "danger_zone_intrusion",
+        }
     assert "active" in seen_states
     assert "absent" in seen_states or "idle" in seen_states or "phone" in seen_states
     rendered = metrics.render().decode("utf-8")
