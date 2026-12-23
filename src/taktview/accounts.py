@@ -9,6 +9,7 @@ import os
 import secrets
 import sqlite3
 import string
+import threading
 import time
 from pathlib import Path
 
@@ -125,6 +126,7 @@ class AccountStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
@@ -133,11 +135,13 @@ class AccountStore:
         self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def admin_count(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM admins").fetchone()
-        return int(row["n"])
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS n FROM admins").fetchone()
+            return int(row["n"])
 
     def create_admin(self, username: str, password: str, must_change: bool = False) -> None:
         cleaned = username.strip()
@@ -145,38 +149,48 @@ class AccountStore:
             raise AuthError("Please choose a username.")
         if len(password) < 8:
             raise AuthError("Password must be at least 8 characters.")
-        if self.admin_count() > 0:
-            raise AuthError("An admin account already exists.")
+        with self._lock:
+            if self._admin_count() > 0:
+                raise AuthError("An admin account already exists.")
+            self._create_admin(cleaned, password, must_change)
+
+    def _admin_count(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM admins").fetchone()
+        return int(row["n"])
+
+    def _create_admin(self, username: str, password: str, must_change: bool) -> None:
         self._conn.execute(
             """
             INSERT INTO admins (username, password_hash, must_change_password, created_at)
             VALUES (?, ?, ?, ?)
             """,
-            (cleaned, hash_password(password), 1 if must_change else 0, time.time()),
+            (username, hash_password(password), 1 if must_change else 0, time.time()),
         )
         self._conn.commit()
 
     def authenticate(self, username: str, password: str) -> bool:
-        row = self._conn.execute(
-            "SELECT password_hash FROM admins WHERE username = ?",
-            (username.strip(),),
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT password_hash FROM admins WHERE username = ?",
+                (username.strip(),),
+            ).fetchone()
         if row is None:
             verify_password(password, hash_password("invalid-password"))
             return False
         return verify_password(password, str(row["password_hash"]))
 
     def must_change_password(self, username: str | None = None) -> bool:
-        if username:
-            row = self._conn.execute(
-                "SELECT must_change_password FROM admins WHERE username = ?",
-                (username,),
-            ).fetchone()
-        else:
-            row = self._conn.execute(
-                "SELECT must_change_password FROM admins ORDER BY id ASC LIMIT 1"
-            ).fetchone()
-        return bool(row and int(row["must_change_password"]))
+        with self._lock:
+            if username:
+                row = self._conn.execute(
+                    "SELECT must_change_password FROM admins WHERE username = ?",
+                    (username,),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT must_change_password FROM admins ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+            return bool(row and int(row["must_change_password"]))
 
     def change_password(
         self,
@@ -190,6 +204,11 @@ class AccountStore:
         if len(new_password) < 8:
             raise AuthError("Password must be at least 8 characters.")
         renamed = (new_username or username).strip() or username
+        with self._lock:
+            self._change_password(username, new_password, renamed)
+        return renamed
+
+    def _change_password(self, username: str, new_password: str, renamed: str) -> None:
         self._conn.execute(
             """
             UPDATE admins
@@ -200,10 +219,13 @@ class AccountStore:
         )
         self._conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
         self._conn.commit()
-        return renamed
 
     def create_session(self, username: str) -> tuple[str, str]:
-        self.revoke_user_sessions(username)
+        with self._lock:
+            return self._create_session(username)
+
+    def _create_session(self, username: str) -> tuple[str, str]:
+        self._revoke_user_sessions(username)
         token = secrets.token_hex(32)
         csrf = secrets.token_hex(32)
         now = time.time()
@@ -220,50 +242,65 @@ class AccountStore:
     def session_username(self, token: str | None) -> str | None:
         if not token:
             return None
-        row = self._conn.execute(
-            "SELECT username, expires_at FROM sessions WHERE token_hash = ?",
-            (hash_token(token),),
-        ).fetchone()
-        if row is None:
-            return None
-        if float(row["expires_at"]) < time.time():
-            self.revoke_session(token)
-            return None
-        return str(row["username"])
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT username, expires_at FROM sessions WHERE token_hash = ?",
+                (hash_token(token),),
+            ).fetchone()
+            if row is None:
+                return None
+            if float(row["expires_at"]) < time.time():
+                self._revoke_session(token)
+                return None
+            return str(row["username"])
 
     def csrf_matches(self, token: str | None, csrf: str | None) -> bool:
         if not token or not csrf:
             return False
-        row = self._conn.execute(
-            "SELECT csrf_hash FROM sessions WHERE token_hash = ?",
-            (hash_token(token),),
-        ).fetchone()
-        if row is None:
-            return False
-        return hmac.compare_digest(str(row["csrf_hash"]), hash_token(csrf))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT csrf_hash FROM sessions WHERE token_hash = ?",
+                (hash_token(token),),
+            ).fetchone()
+            if row is None:
+                return False
+            return hmac.compare_digest(str(row["csrf_hash"]), hash_token(csrf))
 
     def revoke_session(self, token: str | None) -> None:
         if not token:
             return
+        with self._lock:
+            self._revoke_session(token)
+
+    def _revoke_session(self, token: str) -> None:
         self._conn.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_token(token),))
         self._conn.commit()
 
     def revoke_user_sessions(self, username: str) -> None:
+        with self._lock:
+            self._revoke_user_sessions(username)
+
+    def _revoke_user_sessions(self, username: str) -> None:
         self._conn.execute("DELETE FROM sessions WHERE username = ?", (username.strip(),))
         self._conn.commit()
 
     def check_rate_limit(self, ip: str, username: str) -> None:
         now = time.time()
-        for key in (f"ip:{ip}", f"user:{username.strip().lower()}"):
-            row = self._conn.execute(
-                "SELECT locked_until FROM login_attempts WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None and float(row["locked_until"]) > now:
-                raise AuthError("Too many tries. Wait a minute and try again.")
+        with self._lock:
+            for key in (f"ip:{ip}", f"user:{username.strip().lower()}"):
+                row = self._conn.execute(
+                    "SELECT locked_until FROM login_attempts WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                if row is not None and float(row["locked_until"]) > now:
+                    raise AuthError("Too many tries. Wait a minute and try again.")
 
     def record_failure(self, ip: str, username: str) -> None:
         now = time.time()
+        with self._lock:
+            self._record_failure(ip, username, now)
+
+    def _record_failure(self, ip: str, username: str, now: float) -> None:
         for key in (f"ip:{ip}", f"user:{username.strip().lower()}"):
             row = self._conn.execute(
                 "SELECT failures, window_start FROM login_attempts WHERE key = ?",
@@ -289,11 +326,12 @@ class AccountStore:
         self._conn.commit()
 
     def clear_failures(self, ip: str, username: str) -> None:
-        self._conn.execute(
-            "DELETE FROM login_attempts WHERE key IN (?, ?)",
-            (f"ip:{ip}", f"user:{username.strip().lower()}"),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM login_attempts WHERE key IN (?, ?)",
+                (f"ip:{ip}", f"user:{username.strip().lower()}"),
+            )
+            self._conn.commit()
 
     def _ensure_must_change_column(self) -> None:
         columns = {

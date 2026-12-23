@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import sqlite3
+import threading
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,15 +47,21 @@ class EventStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def insert(self, event: EventRecord) -> None:
+        with self._lock:
+            self._insert(event)
+
+    def _insert(self, event: EventRecord) -> None:
         self._conn.execute(
             """
             INSERT INTO events (timestamp, camera_id, station_id, state, duration_s, metadata_json)
@@ -72,6 +79,10 @@ class EventStore:
         self._conn.commit()
 
     def recent(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._recent(limit)
+
+    def _recent(self, limit: int) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
             SELECT timestamp, camera_id, station_id, state, duration_s, metadata_json
@@ -82,6 +93,10 @@ class EventStore:
         return [_row_to_dict(row) for row in rows]
 
     def all_events(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._all_events()
+
+    def _all_events(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
             SELECT timestamp, camera_id, station_id, state, duration_s, metadata_json
@@ -91,6 +106,29 @@ class EventStore:
         return [_row_to_dict(row) for row in rows]
 
     def insert_count(
+        self,
+        camera_id: str,
+        station_id: str,
+        operator_label: str,
+        object_id: str,
+        object_name: str,
+        count: int,
+        confidence: float,
+        dwell_s: float,
+    ) -> None:
+        with self._lock:
+            self._insert_count(
+                camera_id,
+                station_id,
+                operator_label,
+                object_id,
+                object_name,
+                count,
+                confidence,
+                dwell_s,
+            )
+
+    def _insert_count(
         self,
         camera_id: str,
         station_id: str,
@@ -123,6 +161,10 @@ class EventStore:
         self._conn.commit()
 
     def count_rows(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._count_rows()
+
+    def _count_rows(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
             SELECT timestamp, camera_id, station_id, operator_label,
@@ -133,6 +175,10 @@ class EventStore:
         return [dict(row) for row in rows]
 
     def count_totals(self) -> dict[str, Any]:
+        with self._lock:
+            return self._count_totals()
+
+    def _count_totals(self) -> dict[str, Any]:
         rows = self._conn.execute(
             """
             SELECT station_id, operator_label, object_id, object_name,
@@ -209,8 +255,11 @@ class EventStore:
                 {f"{state}_s": 0.0 for state in STATION_STATES} | {"phone_events": 0.0},
             )
             state = event["state"]
+            raw_duration = event.get("duration_s")
+            if raw_duration is None:
+                continue
             if state in STATION_STATES:
-                bucket[f"{state}_s"] += float(event["duration_s"])
+                bucket[f"{state}_s"] += float(raw_duration)
             if state == "phone":
                 bucket["phone_events"] += 1.0
         rollup = []

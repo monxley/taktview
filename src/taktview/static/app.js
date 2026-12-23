@@ -206,13 +206,29 @@ function renderStations(payload) {
   $("kpi-phone").textContent = String(totals.phone_events ?? 0);
 }
 
+function formatLocalTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  }).format(date);
+}
+
 function renderEvents(events) {
   const log = $("event-log");
   log.innerHTML = "";
   for (const event of events) {
     const item = document.createElement("li");
     item.innerHTML = `<div class="when"></div><div class="what"></div>`;
-    item.querySelector(".when").textContent = event.timestamp;
+    const when = item.querySelector(".when");
+    when.textContent = formatLocalTime(event.timestamp);
+    when.title = event.timestamp;
     item.querySelector(".what").textContent =
       `${event.station_id} ${event.state} ${event.duration_s.toFixed(1)}s`;
     log.appendChild(item);

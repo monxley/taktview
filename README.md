@@ -46,6 +46,16 @@ If Docker is missing, `./install.sh --local` uses a Python environment instead.
 - Camera passwords are stored in `data/camera-secrets.json` with mode `0600` and are never returned by the API.
 - See [SECURITY.md](SECURITY.md).
 
+## How It Works Without Live Training Data
+
+Taktview is built for production flow, takt visibility, and safety. It does not recognize faces, and it does not store camera video by default.
+
+Out of the box, the demo stream and mock detector need no custom training footage. A real camera can use the optional Apache-2.0 ONNX detector for `person` and `cell phone`, or the OpenCV motion baseline, without collecting a plant-specific training set first. No detector weights ship with this repository.
+
+Box and kit counting works from uploaded reference photos of the object, from one or more angles. The default matcher is the implemented OpenCV descriptor matcher (ORB features, HSV color, aspect ratio, and template check). An optional ONNX embedding slot exists for an operator-supplied Apache-2.0 encoder; no encoder weights ship with this repository.
+
+Plant-specific defects, custom PPE classes, and machine stack-light states still need real labeled footage later. Those are not trained or claimed in this revision.
+
 ## What you get
 
 - Live station states: `active`, `idle`, `absent`, `phone`

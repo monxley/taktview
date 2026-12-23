@@ -27,7 +27,10 @@ def build_timeline(
     segments: list[dict[str, Any]] = []
     for event in store.all_events():
         end = parse_timestamp(str(event["timestamp"]))
-        duration = float(event["duration_s"])
+        raw_duration = event.get("duration_s")
+        if raw_duration is None:
+            continue
+        duration = float(raw_duration)
         start = end - timedelta(seconds=duration)
         segments.append(
             {
