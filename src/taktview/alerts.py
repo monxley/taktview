@@ -1,0 +1,100 @@
+"""Telegram and webhook alerts with per-station, per-state cooldown."""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable
+
+import httpx
+
+from taktview.config import AlertConfig
+from taktview.models import EventState
+
+logger = logging.getLogger(__name__)
+
+
+class AlertDispatcher:
+    def __init__(
+        self,
+        config: AlertConfig,
+        clock: Callable[[], float],
+        http_post: Callable[..., httpx.Response] | None = None,
+    ) -> None:
+        self.config = config
+        self._clock = clock
+        self._http_post = http_post or httpx.post
+        self._last_sent: dict[tuple[str, str], float] = {}
+        self.sent: list[dict[str, str]] = []
+
+    def telegram_configured(self) -> bool:
+        token = os.environ.get(self.config.telegram.bot_token_env, "").strip()
+        chat_id = os.environ.get(self.config.telegram.chat_id_env, "").strip()
+        return bool(token and chat_id)
+
+    def webhook_configured(self) -> bool:
+        return bool(os.environ.get(self.config.webhook.url_env, "").strip())
+
+    def maybe_alert(
+        self,
+        station_id: str,
+        station_name: str,
+        state: EventState,
+        cooldown_s: float,
+        camera_id: str,
+    ) -> bool:
+        if state in {"active", "clear"}:
+            return False
+        now = self._clock()
+        key = (station_id, state)
+        last = self._last_sent.get(key)
+        if last is not None and (now - last) < cooldown_s:
+            return False
+        self._last_sent[key] = now
+        payload = {
+            "station_id": station_id,
+            "station_name": station_name,
+            "camera_id": camera_id,
+            "state": state,
+            "text": (
+                f"Taktview: danger zone intrusion at {station_name}"
+                if state == "danger_zone_intrusion"
+                else f"Taktview: {station_name} is {state}"
+            ),
+        }
+        self._dispatch(payload)
+        return True
+
+    def _dispatch(self, payload: dict[str, str]) -> None:
+        delivered = False
+        if self.telegram_configured():
+            delivered = self._send_telegram(payload["text"]) or delivered
+        if self.webhook_configured():
+            delivered = self._send_webhook(payload) or delivered
+        if not delivered:
+            logger.info("alert dry-run: %s", payload["text"])
+            self.sent.append({**payload, "channel": "dry-run"})
+        else:
+            self.sent.append({**payload, "channel": "live"})
+
+    def _send_telegram(self, text: str) -> bool:
+        token = os.environ[self.config.telegram.bot_token_env]
+        chat_id = os.environ[self.config.telegram.chat_id_env]
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        try:
+            response = self._http_post(url, json={"chat_id": chat_id, "text": text}, timeout=5.0)
+            response.raise_for_status()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("telegram alert failed: %s", exc)
+            return False
+
+    def _send_webhook(self, payload: dict[str, str]) -> bool:
+        url = os.environ[self.config.webhook.url_env]
+        try:
+            response = self._http_post(url, json=payload, timeout=5.0)
+            response.raise_for_status()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("webhook alert failed: %s", exc)
+            return False

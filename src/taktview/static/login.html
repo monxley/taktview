@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Log in · Taktview</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <h1>Log in</h1>
+    <p class="hint">Use the username and password from first boot. You will set your own password next.</p>
+    <form id="login-form">
+      <label>Username <input id="username" name="username" type="text" autocomplete="username" value="AdminTakt"></label>
+      <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
+      <button type="submit" class="btn primary">Log in</button>
+    </form>
+    <p class="status-line" id="login-status" role="status"></p>
+  </main>
+  <script src="/static/login.js"></script>
+</body>
+</html>

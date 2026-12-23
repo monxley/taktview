@@ -1,0 +1,822 @@
+const state = {
+  config: null,
+  stations: null,
+  cameraId: null,
+  selectedId: null,
+  drawing: false,
+  draft: [],
+  drag: null,
+  image: null,
+  authRequired: false,
+  token: sessionStorage.getItem("taktview_token") || "",
+};
+
+const canvas = document.getElementById("zone-canvas");
+const ctx = canvas.getContext("2d");
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function setStatus(text) {
+  $("editor-status").textContent = text;
+}
+
+function csrfToken() {
+  const match = document.cookie.split("; ").find((part) => part.startsWith("taktview_csrf="));
+  return match ? decodeURIComponent(match.split("=")[1]) : "";
+}
+
+function authHeaders(extra) {
+  const headers = { ...(extra || {}) };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const csrf = csrfToken();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  return headers;
+}
+
+async function apiFetch(url, options) {
+  const opts = { ...(options || {}) };
+  opts.headers = authHeaders(opts.headers);
+  const response = await fetch(url, opts);
+  if (response.status === 401) {
+    state.authRequired = true;
+    $("auth-bar").hidden = false;
+    $("auth-status").textContent = "API token required.";
+    throw new Error("unauthorized");
+  }
+  return response;
+}
+
+async function fetchJson(url, options) {
+  const response = await apiFetch(url, options);
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const payload = await response.json();
+      detail = payload.detail || JSON.stringify(payload);
+    } catch (_err) {
+      detail = await response.text();
+    }
+    throw new Error(detail || response.statusText);
+  }
+  return response.json();
+}
+
+function setAuthPill(required) {
+  $("auth-label").textContent = required ? "on" : "off (local)";
+  $("auth-bar").hidden = !required || Boolean(state.token);
+}
+
+function formatSeconds(value) {
+  if (value == null || Number.isNaN(value)) return "—";
+  if (value < 90) return `${Math.round(value)}s`;
+  return `${(value / 60).toFixed(1)}m`;
+}
+
+function stationsForCamera() {
+  if (!state.config) return [];
+  return state.config.stations.filter((s) => s.camera_id === state.cameraId);
+}
+
+function selectedStation() {
+  return stationsForCamera().find((s) => s.id === state.selectedId) || null;
+}
+
+function fillForm(station) {
+  $("zone-name").value = station ? station.name : "";
+  $("zone-type").value = station && station.zone_type ? station.zone_type : "workstation";
+  $("zone-present").value = station ? station.present_after_s : "";
+  $("zone-absent").value = station ? station.absent_after_s : "";
+  $("zone-phone").value = station ? station.phone_after_s : "";
+  $("zone-idle").value = station ? station.idle_after_s : "";
+  $("zone-motion").value = station ? station.motion_threshold : "";
+  $("zone-cooldown").value = station ? station.alert_cooldown_s : "";
+}
+
+function canvasPoint(event) {
+  const rect = canvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) / rect.width;
+  const y = (event.clientY - rect.top) / rect.height;
+  return [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
+}
+
+function hitVertex(point) {
+  const stations = stationsForCamera();
+  for (const station of stations) {
+    for (let i = 0; i < station.polygon.length; i += 1) {
+      const [x, y] = station.polygon[i];
+      const dx = x - point[0];
+      const dy = y - point[1];
+      if (Math.hypot(dx, dy) < 0.02) {
+        return { station, index: i };
+      }
+    }
+  }
+  return null;
+}
+
+function draw() {
+  ctx.fillStyle = "#0f1214";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (state.image) {
+    ctx.drawImage(state.image, 0, 0, canvas.width, canvas.height);
+  }
+  for (const station of stationsForCamera()) {
+    drawPolygon(
+      station.polygon,
+      station.id === state.selectedId,
+      station.name,
+      false,
+      station.zone_type === "danger_zone",
+    );
+  }
+  if (state.draft.length) {
+    drawPolygon(state.draft, true, "new zone", true);
+  }
+}
+
+function drawPolygon(polygon, selected, label, draft, danger) {
+  if (!polygon.length) return;
+  ctx.beginPath();
+  polygon.forEach(([x, y], idx) => {
+    const px = x * canvas.width;
+    const py = y * canvas.height;
+    if (idx === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  if (!draft || polygon.length > 2) ctx.closePath();
+  ctx.strokeStyle = danger ? "#c4514a" : selected ? "#d7dee3" : "#6d8ea3";
+  ctx.lineWidth = selected ? 2.5 : 1.5;
+  ctx.stroke();
+  ctx.fillStyle = danger
+    ? "rgba(196, 81, 74, 0.16)"
+    : selected
+      ? "rgba(109, 142, 163, 0.18)"
+      : "rgba(109, 142, 163, 0.08)";
+  if (!draft || polygon.length > 2) ctx.fill();
+  polygon.forEach(([x, y]) => {
+    ctx.fillStyle = "#e6eaed";
+    ctx.fillRect(x * canvas.width - 3, y * canvas.height - 3, 6, 6);
+  });
+  if (label && polygon[0]) {
+    ctx.fillStyle = "#e6eaed";
+    ctx.font = "14px Liberation Sans, sans-serif";
+    ctx.fillText(label, polygon[0][0] * canvas.width + 6, polygon[0][1] * canvas.height - 6);
+  }
+}
+
+async function loadSnapshot() {
+  if (!state.cameraId) return;
+  const response = await apiFetch(`/api/cameras/${state.cameraId}/snapshot?t=${Date.now()}`);
+  if (!response.ok) {
+    setStatus("Waiting for the first camera frame.");
+    return;
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const image = new Image();
+  image.onload = () => {
+    state.image = image;
+    URL.revokeObjectURL(url);
+    draw();
+  };
+  image.src = url;
+}
+
+function renderStations(payload) {
+  const grid = $("station-grid");
+  const seen = new Set();
+  for (const station of payload.stations) {
+    seen.add(station.station_id);
+    let card = grid.querySelector(`[data-id="${station.station_id}"]`);
+    if (!card) {
+      card = document.createElement("article");
+      card.className = "station-card";
+      card.dataset.id = station.station_id;
+      card.innerHTML = `
+        <h3></h3>
+        <span class="state-pill"></span>
+        <p class="meta-line"></p>
+      `;
+      grid.appendChild(card);
+    }
+    card.dataset.state = station.state;
+    card.querySelector("h3").textContent = station.name;
+    card.querySelector(".state-pill").textContent = station.state;
+    const takt = station.takt_s == null ? "—" : formatSeconds(station.takt_s);
+    const last = station.last_cycle_s == null ? "—" : formatSeconds(station.last_cycle_s);
+    card.querySelector(".meta-line").textContent =
+      `${station.station_id} · ${formatSeconds(station.duration_s)} in state · takt ${takt} · last ${last}`;
+  }
+  for (const card of [...grid.querySelectorAll(".station-card")]) {
+    if (!seen.has(card.dataset.id)) card.remove();
+  }
+  const totals = payload.summary.totals || {};
+  $("kpi-util").textContent = `${totals.utilization_pct ?? 0}%`;
+  $("kpi-active").textContent = formatSeconds(totals.active_s || 0);
+  $("kpi-absent").textContent = formatSeconds(totals.absent_s || 0);
+  $("kpi-idle").textContent = formatSeconds(totals.idle_s || 0);
+  $("kpi-phone").textContent = String(totals.phone_events ?? 0);
+}
+
+function formatLocalTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  }).format(date);
+}
+
+function renderEvents(events) {
+  const log = $("event-log");
+  log.innerHTML = "";
+  for (const event of events) {
+    const item = document.createElement("li");
+    item.innerHTML = `<div class="when"></div><div class="what"></div>`;
+    const when = item.querySelector(".when");
+    when.textContent = formatLocalTime(event.timestamp);
+    when.title = event.timestamp;
+    item.querySelector(".what").textContent =
+      `${event.station_id} ${event.state} ${event.duration_s.toFixed(1)}s`;
+    log.appendChild(item);
+  }
+}
+
+function parseTime(value) {
+  return Date.parse(value);
+}
+
+function formatTick(ms, spanMs) {
+  const date = new Date(ms);
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mm = String(date.getUTCMinutes()).padStart(2, "0");
+  if (spanMs > 2 * 3600 * 1000) return `${hh}:00`;
+  return `${hh}:${mm}`;
+}
+
+function renderTimeline(payload) {
+  const axis = $("timeline-axis");
+  const rows = $("timeline-rows");
+  const start = parseTime(payload.window_start);
+  const end = parseTime(payload.window_end);
+  const span = Math.max(1000, end - start);
+  axis.innerHTML = "";
+  const tickCount = span > 2 * 3600 * 1000 ? 6 : 5;
+  for (let i = 0; i <= tickCount; i += 1) {
+    const t = start + (span * i) / tickCount;
+    const mark = document.createElement("span");
+    mark.style.left = `${(i / tickCount) * 100}%`;
+    mark.textContent = formatTick(t, span);
+    axis.appendChild(mark);
+  }
+  rows.innerHTML = "";
+  for (const station of payload.stations) {
+    const row = document.createElement("div");
+    row.className = "timeline-row";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = station.station_name;
+    const track = document.createElement("div");
+    track.className = "timeline-track";
+    for (const segment of station.segments) {
+      const segStart = Math.max(start, parseTime(segment.start));
+      const segEnd = Math.min(end, parseTime(segment.end));
+      if (segEnd <= segStart) continue;
+      const bar = document.createElement("div");
+      bar.className = `timeline-seg ${segment.state}`;
+      bar.style.left = `${((segStart - start) / span) * 100}%`;
+      bar.style.width = `${((segEnd - segStart) / span) * 100}%`;
+      bar.tabIndex = 0;
+      const tip = `${station.station_name} · ${segment.state}\n${segment.start} → ${segment.end}\n${segment.duration_s.toFixed(1)}s`;
+      bar.title = tip;
+      bar.addEventListener("pointerenter", (event) => showTooltip(event, tip));
+      bar.addEventListener("pointermove", (event) => showTooltip(event, tip));
+      bar.addEventListener("pointerleave", hideTooltip);
+      track.appendChild(bar);
+    }
+    row.appendChild(name);
+    row.appendChild(track);
+    rows.appendChild(row);
+  }
+}
+
+function showTooltip(event, text) {
+  const tip = $("timeline-tooltip");
+  tip.hidden = false;
+  tip.textContent = text;
+  tip.style.left = `${event.clientX + 12}px`;
+  tip.style.top = `${event.clientY + 12}px`;
+}
+
+function hideTooltip() {
+  $("timeline-tooltip").hidden = true;
+}
+
+async function refreshLive() {
+  try {
+    const health = await fetchJson("/api/status");
+    $("auth-label").textContent = "on";
+    $("health-label").textContent = health.ok ? "ok" : "degraded";
+    $("privacy-label").textContent = health.privacy_mode ? "on" : "off";
+    $("detector-label").textContent = health.detector;
+    const [stations, events, timeline, objects, counts] = await Promise.all([
+      fetchJson("/api/stations"),
+      fetchJson("/api/events?limit=40"),
+      fetchJson("/api/timeline"),
+      fetchJson("/api/objects"),
+      fetchJson("/api/object-counts"),
+    ]);
+    state.stations = stations;
+    renderStations(stations);
+    renderEvents(events.events);
+    renderTimeline(timeline);
+    renderObjects(objects.objects || [], counts);
+  } catch (err) {
+    $("health-label").textContent = "error";
+    setStatus(String(err));
+  }
+}
+
+async function loadConfig() {
+  state.config = await fetchJson("/api/config");
+  const select = $("camera-select");
+  select.innerHTML = "";
+  for (const camera of state.config.cameras) {
+    const option = document.createElement("option");
+    option.value = camera.id;
+    option.textContent = camera.name;
+    select.appendChild(option);
+  }
+  state.cameraId = state.config.cameras[0]?.id || null;
+  const first = stationsForCamera()[0];
+  state.selectedId = first ? first.id : null;
+  fillForm(first || null);
+  await loadSnapshot();
+  draw();
+}
+
+function applyForm() {
+  const station = selectedStation();
+  if (!station) {
+    setStatus("Select a zone first.");
+    return;
+  }
+  station.name = $("zone-name").value.trim();
+  station.zone_type = $("zone-type").value || "workstation";
+  station.present_after_s = Number($("zone-present").value);
+  station.absent_after_s = Number($("zone-absent").value);
+  station.phone_after_s = Number($("zone-phone").value);
+  station.idle_after_s = Number($("zone-idle").value);
+  station.motion_threshold = Number($("zone-motion").value);
+  station.alert_cooldown_s = Number($("zone-cooldown").value);
+  draw();
+  setStatus("Zone fields updated locally. Save to write config.");
+}
+
+function validateStations(stations) {
+  const names = new Set();
+  for (const station of stations) {
+    const name = (station.name || "").trim();
+    if (!name) return "Station name must not be empty.";
+    const key = name.toLowerCase();
+    if (names.has(key)) return `Duplicate station name: ${name}`;
+    names.add(key);
+    if (!station.polygon || station.polygon.length < 3) {
+      return `${name}: polygon needs at least 3 vertices.`;
+    }
+    for (const [x, y] of station.polygon) {
+      if (x < 0 || x > 1 || y < 0 || y > 1) {
+        return `${name}: polygon coordinates must stay in 0..1.`;
+      }
+    }
+  }
+  return "";
+}
+
+async function saveZones() {
+  applyForm();
+  const stations = stationsForCamera();
+  const problem = validateStations(stations);
+  if (problem) {
+    setStatus(problem);
+    return;
+  }
+  await fetchJson("/api/stations", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ camera_id: state.cameraId, stations }),
+  });
+  setStatus("Zones saved to config.");
+  await loadConfig();
+}
+
+function closeDraft() {
+  if (state.draft.length < 3) {
+    setStatus("A zone needs at least three points.");
+    return;
+  }
+  const id = `station-${Date.now().toString(36)}`;
+  const station = {
+    id,
+    name: $("zone-name").value.trim() || "New zone",
+    camera_id: state.cameraId,
+    zone_type: $("zone-type").value || "workstation",
+    polygon: state.draft.map(([x, y]) => [x, y]),
+    present_after_s: Number($("zone-present").value) || 2,
+    absent_after_s: Number($("zone-absent").value) || 60,
+    phone_after_s: Number($("zone-phone").value) || 12,
+    idle_after_s: Number($("zone-idle").value) || 90,
+    motion_threshold: Number($("zone-motion").value) || 0.02,
+    alert_cooldown_s: Number($("zone-cooldown").value) || 120,
+  };
+  state.config.stations.push(station);
+  state.selectedId = id;
+  state.draft = [];
+  state.drawing = false;
+  fillForm(station);
+  draw();
+  setStatus("Zone added locally. Save to write config.");
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  const point = canvasPoint(event);
+  if (state.drawing) {
+    state.draft.push(point);
+    draw();
+    return;
+  }
+  const hit = hitVertex(point);
+  if (hit) {
+    state.selectedId = hit.station.id;
+    state.drag = hit;
+    fillForm(hit.station);
+    draw();
+    canvas.setPointerCapture(event.pointerId);
+    return;
+  }
+  const found = stationsForCamera().find((station) => pointInPoly(point, station.polygon));
+  if (found) {
+    state.selectedId = found.id;
+    fillForm(found);
+    draw();
+  }
+});
+
+canvas.addEventListener("pointermove", (event) => {
+  if (!state.drag) return;
+  const point = canvasPoint(event);
+  state.drag.station.polygon[state.drag.index] = point;
+  draw();
+});
+
+canvas.addEventListener("pointerup", () => {
+  state.drag = null;
+});
+
+function pointInPoly(point, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    const intersects = yi > point[1] !== yj > point[1]
+      && point[0] < ((xj - xi) * (point[1] - yi)) / ((yj - yi) || 1e-12) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+$("btn-draw").addEventListener("click", () => {
+  state.drawing = true;
+  state.draft = [];
+  setStatus("Click the frame to add vertices, then close the polygon.");
+});
+$("btn-close-poly").addEventListener("click", closeDraft);
+$("btn-refresh").addEventListener("click", loadSnapshot);
+$("btn-save").addEventListener("click", () => {
+  saveZones().catch((err) => setStatus(String(err)));
+});
+$("btn-apply").addEventListener("click", applyForm);
+$("btn-delete").addEventListener("click", () => {
+  if (!state.selectedId) return;
+  state.config.stations = state.config.stations.filter((s) => s.id !== state.selectedId);
+  const next = stationsForCamera()[0] || null;
+  state.selectedId = next ? next.id : null;
+  fillForm(next);
+  draw();
+  setStatus("Zone removed locally. Save to write config.");
+});
+$("btn-csv").addEventListener("click", async () => {
+  try {
+    const response = await apiFetch("/api/events.csv");
+    if (!response.ok) throw new Error("CSV download failed");
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "taktview-events.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    setStatus(String(err));
+  }
+});
+$("btn-auth").addEventListener("click", async () => {
+  state.token = $("api-token").value.trim();
+  sessionStorage.setItem("taktview_token", state.token);
+  $("auth-status").textContent = "";
+  try {
+    await loadConfig();
+    await refreshLive();
+    $("auth-bar").hidden = true;
+  } catch (err) {
+    $("auth-status").textContent = String(err);
+  }
+});
+$("camera-select").addEventListener("change", async (event) => {
+  state.cameraId = event.target.value;
+  const first = stationsForCamera()[0];
+  state.selectedId = first ? first.id : null;
+  fillForm(first || null);
+  await loadSnapshot();
+  draw();
+});
+
+function renderObjects(objects, counts) {
+  const list = $("object-list");
+  const totals = $("object-totals");
+  list.innerHTML = "";
+  totals.innerHTML = "";
+  for (const item of objects) {
+    const row = document.createElement("li");
+    const name = document.createElement("div");
+    name.textContent = `${item.name} · ${item.reference_count} photos`;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn danger";
+    del.textContent = "Delete";
+    del.addEventListener("click", async () => {
+      await fetchJson(`/api/objects/${item.id}`, { method: "DELETE" });
+      refreshLive();
+    });
+    row.appendChild(name);
+    row.appendChild(del);
+    list.appendChild(row);
+  }
+  const grand = document.createElement("li");
+  const value = document.createElement("span");
+  value.className = "kpi-value";
+  value.textContent = String(counts.grand_total || 0);
+  const label = document.createElement("span");
+  label.className = "kpi-label";
+  label.textContent = "Completed objects";
+  grand.appendChild(value);
+  grand.appendChild(label);
+  totals.appendChild(grand);
+  const taktCard = document.createElement("li");
+  const taktValue = document.createElement("span");
+  taktValue.className = "kpi-value";
+  const stations = (state.stations && state.stations.stations) || [];
+  const taktValues = stations
+    .filter((station) => station.zone_type !== "danger_zone" && station.takt_s != null)
+    .map((station) => station.takt_s);
+  taktValue.textContent = taktValues.length
+    ? formatSeconds(taktValues.reduce((sum, item) => sum + item, 0) / taktValues.length)
+    : "—";
+  const taktLabel = document.createElement("span");
+  taktLabel.className = "kpi-label";
+  taktLabel.textContent = "Rolling takt";
+  taktCard.appendChild(taktValue);
+  taktCard.appendChild(taktLabel);
+  totals.appendChild(taktCard);
+  for (const row of counts.totals || []) {
+    const item = document.createElement("li");
+    const total = document.createElement("span");
+    total.className = "kpi-value";
+    total.textContent = String(row.total);
+    const caption = document.createElement("span");
+    caption.className = "kpi-label";
+    caption.textContent = `${row.station_id} · ${row.object_name}`;
+    item.appendChild(total);
+    item.appendChild(caption);
+    totals.appendChild(item);
+  }
+}
+
+$("object-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const created = await fetchJson("/api/objects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: $("object-name").value,
+        station_ids: $("object-stations").value.split(",").map((part) => part.trim()).filter(Boolean),
+        operator_label: $("object-operator").value,
+      }),
+    });
+    const files = $("object-files").files;
+    if (files.length) {
+      const body = new FormData();
+      for (const file of files) body.append("files", file);
+      const response = await apiFetch(`/api/objects/${created.id}/references`, { method: "POST", body });
+      if (!response.ok) throw new Error("Could not save object photos.");
+    }
+    $("object-status").textContent = "Object saved.";
+    refreshLive();
+  } catch (err) {
+    $("object-status").textContent = String(err);
+  }
+});
+
+$("btn-count-csv").addEventListener("click", async () => {
+  const response = await apiFetch("/api/object-counts.csv");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "taktview-object-counts.csv";
+  link.click();
+  URL.revokeObjectURL(url);
+});
+
+$("btn-logout").addEventListener("click", async () => {
+  await apiFetch("/api/auth/logout", { method: "POST" });
+  window.location.href = "/login";
+});
+
+const wizard = {
+  step: 1,
+  source: "synthetic",
+  stations: null,
+};
+
+function showWizard(open) {
+  $("wizard").hidden = !open;
+}
+
+function demoWizardStations() {
+  return [
+    {
+      id: "station-a",
+      name: "Assembly A",
+      camera_id: "cam-demo",
+      zone_type: "workstation",
+      polygon: [[0.06, 0.18], [0.48, 0.18], [0.48, 0.88], [0.06, 0.88]],
+    },
+    {
+      id: "station-b",
+      name: "Pack-out B",
+      camera_id: "cam-demo",
+      zone_type: "workstation",
+      polygon: [[0.52, 0.18], [0.94, 0.18], [0.94, 0.88], [0.52, 0.88]],
+    },
+    {
+      id: "danger-aisle",
+      name: "Aisle danger zone",
+      camera_id: "cam-demo",
+      zone_type: "danger_zone",
+      polygon: [[0.40, 0.74], [0.60, 0.74], [0.60, 0.98], [0.40, 0.98]],
+      present_after_s: 1.0,
+      absent_after_s: 2.0,
+      alert_cooldown_s: 8.0,
+    },
+  ];
+}
+
+function drawWizardCanvas() {
+  const canvas = $("wizard-canvas");
+  const preview = $("wizard-preview");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const paint = (image) => {
+    ctx.fillStyle = "#0f1214";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (image) ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const zones = wizard.stations || demoWizardStations();
+    for (const zone of zones) {
+      ctx.beginPath();
+      zone.polygon.forEach(([x, y], idx) => {
+        const px = x * canvas.width;
+        const py = y * canvas.height;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = zone.zone_type === "danger_zone" ? "#c4514a" : "#6d8ea3";
+      ctx.stroke();
+      ctx.fillStyle = zone.zone_type === "danger_zone"
+        ? "rgba(196, 81, 74, 0.16)"
+        : "rgba(109, 142, 163, 0.12)";
+      ctx.fill();
+    }
+  };
+  if (!preview || !preview.src) {
+    paint(null);
+    return;
+  }
+  const image = new Image();
+  image.onload = () => paint(image);
+  image.src = preview.src;
+}
+
+function setWizardStep(step) {
+  wizard.step = step;
+  $("wizard-step-1").hidden = step !== 1;
+  $("wizard-step-2").hidden = step !== 2;
+  $("wizard-step-3").hidden = step !== 3;
+  $("wizard-next").hidden = step === 3;
+  $("wizard-start").hidden = step !== 3;
+  if (step === 2) drawWizardCanvas();
+}
+
+$("btn-wizard").addEventListener("click", () => {
+  setWizardStep(1);
+  showWizard(true);
+});
+$("wizard-back").addEventListener("click", () => setWizardStep(Math.max(1, wizard.step - 1)));
+$("wizard-next").addEventListener("click", () => setWizardStep(Math.min(3, wizard.step + 1)));
+$("btn-demo-desks").addEventListener("click", () => {
+  wizard.stations = demoWizardStations();
+  $("wizard-status").textContent = "Demo desks and danger aisle will be used.";
+  drawWizardCanvas();
+});
+$("btn-test-camera").addEventListener("click", async () => {
+  try {
+    const result = await fetchJson("/api/setup/test-source", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: $("wizard-source").value,
+        username: $("wizard-cam-user").value,
+        password: $("wizard-cam-pass").value,
+      }),
+    });
+    $("wizard-status").textContent = result.message;
+    if (result.preview_jpeg_b64) {
+      $("wizard-preview").src = `data:image/jpeg;base64,${result.preview_jpeg_b64}`;
+    }
+  } catch (err) {
+    $("wizard-status").textContent = String(err);
+  }
+});
+$("btn-probe").addEventListener("click", async () => {
+  const result = await fetchJson("/api/setup/cameras");
+  $("wizard-status").textContent = result.message;
+  if (result.cameras[0]) $("wizard-source").value = String(result.cameras[0].index);
+});
+document.querySelectorAll("[data-source]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const kind = button.getAttribute("data-source");
+    $("wizard-source").value = kind === "synthetic" ? "synthetic" : "";
+  });
+});
+$("wizard-start").addEventListener("click", async () => {
+  try {
+    await fetchJson("/api/setup/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: $("wizard-source").value || "synthetic",
+        camera_name: "Bench camera",
+        camera_username: $("wizard-cam-user").value,
+        camera_password: $("wizard-cam-pass").value,
+        operator_label: $("wizard-operator").value,
+        stations: wizard.stations || [],
+      }),
+    });
+    showWizard(false);
+    await loadConfig();
+    await refreshLive();
+  } catch (err) {
+    $("wizard-status").textContent = String(err);
+  }
+});
+$("btn-skip-objects").addEventListener("click", () => $("wizard-start").click());
+
+fetchJson("/api/auth/status")
+  .then((status) => {
+    if (!status.authenticated) {
+      window.location.href = "/login";
+      return null;
+    }
+    if (status.must_change_password) {
+      window.location.href = "/change-password";
+      return null;
+    }
+    return fetchJson("/api/setup/status").then((setup) => {
+      if (!setup.setup_complete) showWizard(true);
+      return loadConfig().then(refreshLive);
+    });
+  })
+  .catch(() => {
+    window.location.href = "/login";
+  });
+setInterval(refreshLive, 1500);
+setInterval(loadSnapshot, 4000);

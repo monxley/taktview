@@ -1,0 +1,51 @@
+# Security and privacy
+
+Taktview is a local-first shopfloor monitor. It is built to measure workstation occupancy, idle time, and phone-in-zone events. It is not a covert employee surveillance product.
+
+## Privacy guarantees (MVP v0.1)
+
+- `privacy_mode: true` is required. The process refuses to start with `privacy_mode: false`.
+- No face recognition, no face embeddings, no biometric templates.
+- Raw frames stay in RAM for inference and for on-demand zone-setup snapshots. They are not written to disk.
+- SQLite stores anonymized zone events only: `timestamp`, `camera_id`, `station_id`, `state`, `duration_s`, `metadata_json`.
+- Snapshot HTTP responses are served from RAM with `Cache-Control: no-store`.
+- Tests assert that a demo pipeline run leaves no image or video files in the data directory.
+
+These guarantees are enforced in application code. They are not a substitute for host hardening, disk encryption, or camera VLAN isolation.
+
+## Threat model
+
+In scope:
+
+- Accidental persistence of video frames
+- Credential leakage through logs
+- Alert spam
+- Unauthenticated LAN access to the dashboard (see limitations)
+
+Out of scope for v0.1:
+
+- Multi-user authentication / RBAC
+- TLS termination (put a reverse proxy in front if the UI leaves the cell)
+- Hostile operators with root on the box
+- Physical theft of the SQLite file (events are anonymized but still operationally sensitive)
+
+## RTSP credentials
+
+Camera URLs may contain usernames and passwords. Taktview redacts `user:pass@` before logging. Do not commit real RTSP URLs. Prefer a dedicated camera account with view-only rights.
+
+## Alerts
+
+Telegram tokens and webhook URLs are read from environment variables named in config. Never put tokens in `config.yaml` or in git. When those variables are unset, alerts are dry-run logged.
+
+## Honest limitations
+
+- Login is required. Put Taktview behind HTTPS (Caddy or Nginx) when it is reachable beyond localhost.
+- `/docs`, `/redoc`, and `/openapi.json` stay disabled unless `TAKTVIEW_ENABLE_DOCS=1`.
+- Object reference photos are stored in the catalog directory. They must be pictures of the item, not people. Camera frames are still never saved.
+- `motion` backend cannot see phones.
+- `mock` backend follows a script; it is for demo and CI, not production analytics.
+- ONNX accuracy depends on the exported model, camera angle, lighting, and zone drawing. Taktview does not claim a certified safety integrity level.
+- Phone detection is a COCO `cell phone` overlap with a zone, not proof of personal misconduct.
+- Idle detection uses bounding-box motion, which can miss fine work or flag a still but busy operator.
+
+Report vulnerabilities privately to the repository owner. Do not file public issues that include camera credentials or production footage.
