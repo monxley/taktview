@@ -34,8 +34,7 @@ def test_unknown_camera_rejected(example_config_dict: dict) -> None:
 
 def test_redact_rtsp_credentials() -> None:
     assert (
-        redact_source("rtsp://admin:secret@10.0.0.8:554/stream")
-        == "rtsp://***:***@10.0.0.8:554/stream"
+        redact_source("rtsp://admin:secret@10.0.0.8:554/stream") == "rtsp://***@10.0.0.8:554/stream"
     )
     assert "secret" not in redact_source("rtsp://admin:secret@cam.local/h264")
 

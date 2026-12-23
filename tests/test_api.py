@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from taktview.app import create_app
 from taktview.config import load_config
+from tests.authutil import csrf_headers, login
 
 
 def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
@@ -14,7 +15,11 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
     with TestClient(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
-        body = health.json()
+        assert health.json() == {"status": "ok"}
+        csrf = login(client)
+        status = client.get("/api/status")
+        assert status.status_code == 200
+        body = status.json()
         assert body["privacy_mode"] is True
         assert body["detector"] == "mock"
 
@@ -49,6 +54,12 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
         assert metrics.status_code == 200
         assert "taktview_station_state" in metrics.text
 
+        timeline = client.get("/api/timeline")
+        assert timeline.status_code == 200
+        body = timeline.json()
+        assert "window_start" in body
+        assert len(body["stations"]) == 2
+
         current = client.get("/api/config").json()
         station = current["stations"][0]
         station["name"] = "Assembly A renamed"
@@ -56,6 +67,7 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
         saved = client.put(
             "/api/stations",
             json={"camera_id": "cam-demo", "stations": current["stations"]},
+            headers=csrf_headers(csrf),
         )
         assert saved.status_code == 200
         reloaded = load_config(config_path)

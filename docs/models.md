@@ -45,6 +45,10 @@ Taktview accepts DETR-style `(pred_logits, pred_boxes)` outputs, packed `(boxes,
 
 D-FINE and RT-DETR ONNX exports follow the same drop-in path once the graph matches one of those layouts.
 
+## Optional object-encoder slot
+
+The object counter defaults to the built-in OpenCV matcher. You can later point `object_counter.backend: onnx` at an Apache-2.0 image encoder such as DINOv2, MobileNet, or CLIP exported to ONNX. Set `object_counter.onnx_path` and `object_counter.onnx_sha256`. Do not commit the weights. Do not use AGPL packages for this slot.
+
 ## Verification
 
 Taktview checks `onnx_sha256` when the value is non-empty and refuses to start the ONNX backend on mismatch. Leave the field empty only for local experiments.

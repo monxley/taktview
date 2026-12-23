@@ -39,7 +39,9 @@ Telegram tokens and webhook URLs are read from environment variables named in co
 
 ## Honest limitations
 
-- The dashboard has no login in v0.1. Bind it to localhost or a trusted shopfloor network.
+- Login is required. Put Taktview behind HTTPS (Caddy or Nginx) when it is reachable beyond localhost.
+- `/docs`, `/redoc`, and `/openapi.json` stay disabled unless `TAKTVIEW_ENABLE_DOCS=1`.
+- Object reference photos are stored in the catalog directory. They must be pictures of the item, not people. Camera frames are still never saved.
 - `motion` backend cannot see phones.
 - `mock` backend follows a script; it is for demo and CI, not production analytics.
 - ONNX accuracy depends on the exported model, camera angle, lighting, and zone drawing. Taktview does not claim a certified safety integrity level.

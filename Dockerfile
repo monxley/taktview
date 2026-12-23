@@ -3,7 +3,7 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TAKTVIEW_HOST=0.0.0.0 \
-    TAKTVIEW_PORT=8080 \
+    TAKTVIEW_PORT=8000 \
     TAKTVIEW_CONFIG=/app/data/config.yaml
 
 WORKDIR /app
@@ -21,6 +21,6 @@ RUN pip install --no-cache-dir . \
     && chmod +x /entrypoint.sh \
     && mkdir -p /app/data /app/models
 
-EXPOSE 8080
+EXPOSE 8000
 VOLUME ["/app/data"]
 ENTRYPOINT ["/entrypoint.sh"]

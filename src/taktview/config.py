@@ -54,6 +54,15 @@ class StationConfig(BaseModel):
     idle_after_s: float = Field(default=90.0, ge=0)
     motion_threshold: float = Field(default=0.02, ge=0)
     alert_cooldown_s: float = Field(default=120.0, ge=0)
+    operator_label: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("station name must not be empty")
+        return cleaned
 
     @field_validator("polygon")
     @classmethod
@@ -64,6 +73,20 @@ class StationConfig(BaseModel):
             if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
                 raise ValueError("polygon coordinates must be normalized to 0..1")
         return value
+
+
+class ObjectCounterConfig(BaseModel):
+    backend: Literal["mock", "opencv", "onnx"] = "mock"
+    catalog_dir: str = "data/object-catalog"
+    min_dwell_s: float = Field(default=2.0, ge=0)
+    exit_grace_s: float = Field(default=1.2, ge=0)
+    cooldown_s: float = Field(default=1.0, ge=0)
+    max_match_dist: float = Field(default=0.08, ge=0)
+    similarity_threshold: float = Field(default=0.55, ge=0, le=1)
+    max_references: int = Field(default=8, ge=1, le=16)
+    max_upload_bytes: int = Field(default=2_000_000, ge=1024)
+    onnx_path: str = "models/encoder.onnx"
+    onnx_sha256: str = ""
 
 
 class DetectorConfig(BaseModel):
@@ -91,9 +114,11 @@ class AlertConfig(BaseModel):
 
 class AppConfig(BaseModel):
     privacy_mode: bool = True
+    setup_complete: bool = True
     database_path: str = "data/taktview.db"
     config_writable: bool = True
     detector: DetectorConfig = Field(default_factory=DetectorConfig)
+    object_counter: ObjectCounterConfig = Field(default_factory=ObjectCounterConfig)
     alerts: AlertConfig = Field(default_factory=AlertConfig)
     cameras: list[CameraConfig]
     stations: list[StationConfig]
@@ -111,11 +136,19 @@ class AppConfig(BaseModel):
         if len(station_ids) != len(set(station_ids)):
             raise ValueError("station ids must be unique")
         known = set(camera_ids)
+        names_by_camera: dict[str, set[str]] = {}
         for station in self.stations:
             if station.camera_id not in known:
                 raise ValueError(
                     f"station {station.id} references unknown camera {station.camera_id}"
                 )
+            used = names_by_camera.setdefault(station.camera_id, set())
+            key = station.name.casefold()
+            if key in used:
+                raise ValueError(
+                    f"duplicate station name '{station.name}' on camera {station.camera_id}"
+                )
+            used.add(key)
         if not self.cameras:
             raise ValueError("at least one camera is required")
         return self
@@ -157,7 +190,11 @@ def save_config(config: AppConfig, path: str | Path) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(dump_config(config), encoding="utf-8")
+    payload = dump_config(config)
+    with tmp.open("w", encoding="utf-8") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
     tmp.replace(target)
 
 
@@ -181,6 +218,5 @@ def redact_source(source: str | int) -> str:
         return text
     scheme, rest = text.split("://", 1)
     creds, host = rest.rsplit("@", 1)
-    if ":" in creds:
-        return f"{scheme}://***:***@{host}"
+    del creds
     return f"{scheme}://***@{host}"

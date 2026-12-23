@@ -6,6 +6,8 @@ const state = {
   draft: [],
   drag: null,
   image: null,
+  authRequired: false,
+  token: sessionStorage.getItem("taktview_token") || "",
 };
 
 const canvas = document.getElementById("zone-canvas");
@@ -19,13 +21,50 @@ function setStatus(text) {
   $("editor-status").textContent = text;
 }
 
+function csrfToken() {
+  const match = document.cookie.split("; ").find((part) => part.startsWith("taktview_csrf="));
+  return match ? decodeURIComponent(match.split("=")[1]) : "";
+}
+
+function authHeaders(extra) {
+  const headers = { ...(extra || {}) };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const csrf = csrfToken();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  return headers;
+}
+
+async function apiFetch(url, options) {
+  const opts = { ...(options || {}) };
+  opts.headers = authHeaders(opts.headers);
+  const response = await fetch(url, opts);
+  if (response.status === 401) {
+    state.authRequired = true;
+    $("auth-bar").hidden = false;
+    $("auth-status").textContent = "API token required.";
+    throw new Error("unauthorized");
+  }
+  return response;
+}
+
 async function fetchJson(url, options) {
-  const response = await fetch(url, options);
+  const response = await apiFetch(url, options);
   if (!response.ok) {
-    const detail = await response.text();
+    let detail = response.statusText;
+    try {
+      const payload = await response.json();
+      detail = payload.detail || JSON.stringify(payload);
+    } catch (_err) {
+      detail = await response.text();
+    }
     throw new Error(detail || response.statusText);
   }
   return response.json();
+}
+
+function setAuthPill(required) {
+  $("auth-label").textContent = required ? "on" : "off (local)";
+  $("auth-bar").hidden = !required || Boolean(state.token);
 }
 
 function formatSeconds(value) {
@@ -117,7 +156,7 @@ function drawPolygon(polygon, selected, label, draft) {
 
 async function loadSnapshot() {
   if (!state.cameraId) return;
-  const response = await fetch(`/api/cameras/${state.cameraId}/snapshot?t=${Date.now()}`);
+  const response = await apiFetch(`/api/cameras/${state.cameraId}/snapshot?t=${Date.now()}`);
   if (!response.ok) {
     setStatus("Waiting for the first camera frame.");
     return;
@@ -135,21 +174,29 @@ async function loadSnapshot() {
 
 function renderStations(payload) {
   const grid = $("station-grid");
-  grid.innerHTML = "";
+  const seen = new Set();
   for (const station of payload.stations) {
-    const card = document.createElement("article");
-    card.className = "station-card";
+    seen.add(station.station_id);
+    let card = grid.querySelector(`[data-id="${station.station_id}"]`);
+    if (!card) {
+      card = document.createElement("article");
+      card.className = "station-card";
+      card.dataset.id = station.station_id;
+      card.innerHTML = `
+        <h3></h3>
+        <span class="state-pill"></span>
+        <p class="meta-line"></p>
+      `;
+      grid.appendChild(card);
+    }
     card.dataset.state = station.state;
-    card.innerHTML = `
-      <h3></h3>
-      <span class="state-pill"></span>
-      <p class="meta-line"></p>
-    `;
     card.querySelector("h3").textContent = station.name;
     card.querySelector(".state-pill").textContent = station.state;
     card.querySelector(".meta-line").textContent =
       `${station.station_id} · ${formatSeconds(station.duration_s)} in state`;
-    grid.appendChild(card);
+  }
+  for (const card of [...grid.querySelectorAll(".station-card")]) {
+    if (!seen.has(card.dataset.id)) card.remove();
   }
   const totals = payload.summary.totals || {};
   $("kpi-util").textContent = `${totals.utilization_pct ?? 0}%`;
@@ -161,9 +208,7 @@ function renderStations(payload) {
 
 function renderEvents(events) {
   const log = $("event-log");
-  const timeline = $("timeline");
   log.innerHTML = "";
-  timeline.innerHTML = "";
   for (const event of events) {
     const item = document.createElement("li");
     item.innerHTML = `<div class="when"></div><div class="what"></div>`;
@@ -171,22 +216,97 @@ function renderEvents(events) {
     item.querySelector(".what").textContent =
       `${event.station_id} ${event.state} ${event.duration_s.toFixed(1)}s`;
     log.appendChild(item);
-    timeline.appendChild(item.cloneNode(true));
   }
+}
+
+function parseTime(value) {
+  return Date.parse(value);
+}
+
+function formatTick(ms, spanMs) {
+  const date = new Date(ms);
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mm = String(date.getUTCMinutes()).padStart(2, "0");
+  if (spanMs > 2 * 3600 * 1000) return `${hh}:00`;
+  return `${hh}:${mm}`;
+}
+
+function renderTimeline(payload) {
+  const axis = $("timeline-axis");
+  const rows = $("timeline-rows");
+  const start = parseTime(payload.window_start);
+  const end = parseTime(payload.window_end);
+  const span = Math.max(1000, end - start);
+  axis.innerHTML = "";
+  const tickCount = span > 2 * 3600 * 1000 ? 6 : 5;
+  for (let i = 0; i <= tickCount; i += 1) {
+    const t = start + (span * i) / tickCount;
+    const mark = document.createElement("span");
+    mark.style.left = `${(i / tickCount) * 100}%`;
+    mark.textContent = formatTick(t, span);
+    axis.appendChild(mark);
+  }
+  rows.innerHTML = "";
+  for (const station of payload.stations) {
+    const row = document.createElement("div");
+    row.className = "timeline-row";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = station.station_name;
+    const track = document.createElement("div");
+    track.className = "timeline-track";
+    for (const segment of station.segments) {
+      const segStart = Math.max(start, parseTime(segment.start));
+      const segEnd = Math.min(end, parseTime(segment.end));
+      if (segEnd <= segStart) continue;
+      const bar = document.createElement("div");
+      bar.className = `timeline-seg ${segment.state}`;
+      bar.style.left = `${((segStart - start) / span) * 100}%`;
+      bar.style.width = `${((segEnd - segStart) / span) * 100}%`;
+      bar.tabIndex = 0;
+      const tip = `${station.station_name} · ${segment.state}\n${segment.start} → ${segment.end}\n${segment.duration_s.toFixed(1)}s`;
+      bar.title = tip;
+      bar.addEventListener("pointerenter", (event) => showTooltip(event, tip));
+      bar.addEventListener("pointermove", (event) => showTooltip(event, tip));
+      bar.addEventListener("pointerleave", hideTooltip);
+      track.appendChild(bar);
+    }
+    row.appendChild(name);
+    row.appendChild(track);
+    rows.appendChild(row);
+  }
+}
+
+function showTooltip(event, text) {
+  const tip = $("timeline-tooltip");
+  tip.hidden = false;
+  tip.textContent = text;
+  tip.style.left = `${event.clientX + 12}px`;
+  tip.style.top = `${event.clientY + 12}px`;
+}
+
+function hideTooltip() {
+  $("timeline-tooltip").hidden = true;
 }
 
 async function refreshLive() {
   try {
-    const [health, stations, events] = await Promise.all([
-      fetchJson("/api/health"),
-      fetchJson("/api/stations"),
-      fetchJson("/api/events?limit=40"),
-    ]);
+    const health = await fetchJson("/api/status");
+    $("auth-label").textContent = "on";
     $("health-label").textContent = health.ok ? "ok" : "degraded";
     $("privacy-label").textContent = health.privacy_mode ? "on" : "off";
     $("detector-label").textContent = health.detector;
+    const [stations, events, timeline, objects, counts] = await Promise.all([
+      fetchJson("/api/stations"),
+      fetchJson("/api/events?limit=40"),
+      fetchJson("/api/timeline"),
+      fetchJson("/api/objects"),
+      fetchJson("/api/object-counts"),
+    ]);
     renderStations(stations);
     renderEvents(events.events);
+    renderTimeline(timeline);
+    renderObjects(objects.objects || [], counts);
   } catch (err) {
     $("health-label").textContent = "error";
     setStatus(String(err));
@@ -217,7 +337,7 @@ function applyForm() {
     setStatus("Select a zone first.");
     return;
   }
-  station.name = $("zone-name").value.trim() || station.name;
+  station.name = $("zone-name").value.trim();
   station.present_after_s = Number($("zone-present").value);
   station.absent_after_s = Number($("zone-absent").value);
   station.phone_after_s = Number($("zone-phone").value);
@@ -228,9 +348,34 @@ function applyForm() {
   setStatus("Zone fields updated locally. Save to write config.");
 }
 
+function validateStations(stations) {
+  const names = new Set();
+  for (const station of stations) {
+    const name = (station.name || "").trim();
+    if (!name) return "Station name must not be empty.";
+    const key = name.toLowerCase();
+    if (names.has(key)) return `Duplicate station name: ${name}`;
+    names.add(key);
+    if (!station.polygon || station.polygon.length < 3) {
+      return `${name}: polygon needs at least 3 vertices.`;
+    }
+    for (const [x, y] of station.polygon) {
+      if (x < 0 || x > 1 || y < 0 || y > 1) {
+        return `${name}: polygon coordinates must stay in 0..1.`;
+      }
+    }
+  }
+  return "";
+}
+
 async function saveZones() {
   applyForm();
   const stations = stationsForCamera();
+  const problem = validateStations(stations);
+  if (problem) {
+    setStatus(problem);
+    return;
+  }
   await fetchJson("/api/stations", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -334,6 +479,33 @@ $("btn-delete").addEventListener("click", () => {
   draw();
   setStatus("Zone removed locally. Save to write config.");
 });
+$("btn-csv").addEventListener("click", async () => {
+  try {
+    const response = await apiFetch("/api/events.csv");
+    if (!response.ok) throw new Error("CSV download failed");
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "taktview-events.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    setStatus(String(err));
+  }
+});
+$("btn-auth").addEventListener("click", async () => {
+  state.token = $("api-token").value.trim();
+  sessionStorage.setItem("taktview_token", state.token);
+  $("auth-status").textContent = "";
+  try {
+    await loadConfig();
+    await refreshLive();
+    $("auth-bar").hidden = true;
+  } catch (err) {
+    $("auth-status").textContent = String(err);
+  }
+});
 $("camera-select").addEventListener("change", async (event) => {
   state.cameraId = event.target.value;
   const first = stationsForCamera()[0];
@@ -343,8 +515,205 @@ $("camera-select").addEventListener("change", async (event) => {
   draw();
 });
 
-loadConfig()
-  .then(refreshLive)
-  .catch((err) => setStatus(String(err)));
+function renderObjects(objects, counts) {
+  const list = $("object-list");
+  const totals = $("object-totals");
+  list.innerHTML = "";
+  totals.innerHTML = "";
+  for (const item of objects) {
+    const row = document.createElement("li");
+    const name = document.createElement("div");
+    name.textContent = `${item.name} · ${item.reference_count} photos`;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn danger";
+    del.textContent = "Delete";
+    del.addEventListener("click", async () => {
+      await fetchJson(`/api/objects/${item.id}`, { method: "DELETE" });
+      refreshLive();
+    });
+    row.appendChild(name);
+    row.appendChild(del);
+    list.appendChild(row);
+  }
+  const grand = document.createElement("li");
+  const value = document.createElement("span");
+  value.className = "kpi-value";
+  value.textContent = String(counts.grand_total || 0);
+  const label = document.createElement("span");
+  label.className = "kpi-label";
+  label.textContent = "Completed objects";
+  grand.appendChild(value);
+  grand.appendChild(label);
+  totals.appendChild(grand);
+  for (const row of counts.totals || []) {
+    const item = document.createElement("li");
+    const total = document.createElement("span");
+    total.className = "kpi-value";
+    total.textContent = String(row.total);
+    const caption = document.createElement("span");
+    caption.className = "kpi-label";
+    caption.textContent = `${row.station_id} · ${row.object_name}`;
+    item.appendChild(total);
+    item.appendChild(caption);
+    totals.appendChild(item);
+  }
+}
+
+$("object-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const created = await fetchJson("/api/objects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: $("object-name").value,
+        station_ids: $("object-stations").value.split(",").map((part) => part.trim()).filter(Boolean),
+        operator_label: $("object-operator").value,
+      }),
+    });
+    const files = $("object-files").files;
+    if (files.length) {
+      const body = new FormData();
+      for (const file of files) body.append("files", file);
+      const response = await apiFetch(`/api/objects/${created.id}/references`, { method: "POST", body });
+      if (!response.ok) throw new Error("Could not save object photos.");
+    }
+    $("object-status").textContent = "Object saved.";
+    refreshLive();
+  } catch (err) {
+    $("object-status").textContent = String(err);
+  }
+});
+
+$("btn-count-csv").addEventListener("click", async () => {
+  const response = await apiFetch("/api/object-counts.csv");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "taktview-object-counts.csv";
+  link.click();
+  URL.revokeObjectURL(url);
+});
+
+$("btn-logout").addEventListener("click", async () => {
+  await apiFetch("/api/auth/logout", { method: "POST" });
+  window.location.href = "/login";
+});
+
+const wizard = {
+  step: 1,
+  source: "synthetic",
+  stations: null,
+};
+
+function showWizard(open) {
+  $("wizard").hidden = !open;
+}
+
+function drawWizardCanvas() {
+  const canvas = $("wizard-canvas");
+  const preview = $("wizard-preview");
+  if (!canvas || !preview || !preview.src) return;
+  const ctx = canvas.getContext("2d");
+  const image = new Image();
+  image.onload = () => {
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  };
+  image.src = preview.src;
+}
+
+function setWizardStep(step) {
+  wizard.step = step;
+  $("wizard-step-1").hidden = step !== 1;
+  $("wizard-step-2").hidden = step !== 2;
+  $("wizard-step-3").hidden = step !== 3;
+  $("wizard-next").hidden = step === 3;
+  $("wizard-start").hidden = step !== 3;
+  if (step === 2) drawWizardCanvas();
+}
+
+$("btn-wizard").addEventListener("click", () => {
+  setWizardStep(1);
+  showWizard(true);
+});
+$("wizard-back").addEventListener("click", () => setWizardStep(Math.max(1, wizard.step - 1)));
+$("wizard-next").addEventListener("click", () => setWizardStep(Math.min(3, wizard.step + 1)));
+$("btn-demo-desks").addEventListener("click", () => {
+  wizard.stations = null;
+  $("wizard-status").textContent = "Demo desks will be used.";
+});
+$("btn-test-camera").addEventListener("click", async () => {
+  try {
+    const result = await fetchJson("/api/setup/test-source", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: $("wizard-source").value,
+        username: $("wizard-cam-user").value,
+        password: $("wizard-cam-pass").value,
+      }),
+    });
+    $("wizard-status").textContent = result.message;
+    if (result.preview_jpeg_b64) {
+      $("wizard-preview").src = `data:image/jpeg;base64,${result.preview_jpeg_b64}`;
+    }
+  } catch (err) {
+    $("wizard-status").textContent = String(err);
+  }
+});
+$("btn-probe").addEventListener("click", async () => {
+  const result = await fetchJson("/api/setup/cameras");
+  $("wizard-status").textContent = result.message;
+  if (result.cameras[0]) $("wizard-source").value = String(result.cameras[0].index);
+});
+document.querySelectorAll("[data-source]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const kind = button.getAttribute("data-source");
+    $("wizard-source").value = kind === "synthetic" ? "synthetic" : "";
+  });
+});
+$("wizard-start").addEventListener("click", async () => {
+  try {
+    await fetchJson("/api/setup/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: $("wizard-source").value || "synthetic",
+        camera_name: "Bench camera",
+        camera_username: $("wizard-cam-user").value,
+        camera_password: $("wizard-cam-pass").value,
+        operator_label: $("wizard-operator").value,
+        stations: wizard.stations || [],
+      }),
+    });
+    showWizard(false);
+    await loadConfig();
+    await refreshLive();
+  } catch (err) {
+    $("wizard-status").textContent = String(err);
+  }
+});
+$("btn-skip-objects").addEventListener("click", () => $("wizard-start").click());
+
+fetchJson("/api/auth/status")
+  .then((status) => {
+    if (!status.authenticated) {
+      window.location.href = "/login";
+      return null;
+    }
+    if (status.must_change_password) {
+      window.location.href = "/change-password";
+      return null;
+    }
+    return fetchJson("/api/setup/status").then((setup) => {
+      if (!setup.setup_complete) showWizard(true);
+      return loadConfig().then(refreshLive);
+    });
+  })
+  .catch(() => {
+    window.location.href = "/login";
+  });
 setInterval(refreshLive, 1500);
 setInterval(loadSnapshot, 4000);

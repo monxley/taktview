@@ -2,8 +2,23 @@
 # Tokens belong in environment variables, never in this file.
 
 privacy_mode: true
+setup_complete: true
 database_path: data/taktview.db
 config_writable: true
+
+# Optional login bootstrap for automated deploys. Leave unset for a unique
+# first-boot password written to data/initial-admin.txt.
+# TAKTVIEW_ADMIN_USER=AdminTakt
+# TAKTVIEW_ADMIN_PASS is read from the environment only.
+
+object_counter:
+  backend: mock
+  catalog_dir: data/object-catalog
+  min_dwell_s: 2.0
+  exit_grace_s: 1.2
+  cooldown_s: 1.0
+  max_match_dist: 0.08
+  similarity_threshold: 0.55
 
 detector:
   # mock: deterministic demo detections (default, no weights)

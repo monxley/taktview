@@ -2,7 +2,7 @@ services:
   taktview:
     build: .
     ports:
-      - "8080:8080"
+      - "8000:8000"
     volumes:
       - taktview-data:/app/data
       - ./models:/app/models
@@ -12,6 +12,8 @@ services:
       TAKTVIEW_TELEGRAM_BOT_TOKEN: ${TAKTVIEW_TELEGRAM_BOT_TOKEN:-}
       TAKTVIEW_TELEGRAM_CHAT_ID: ${TAKTVIEW_TELEGRAM_CHAT_ID:-}
       TAKTVIEW_WEBHOOK_URL: ${TAKTVIEW_WEBHOOK_URL:-}
+      TAKTVIEW_API_TOKEN: ${TAKTVIEW_API_TOKEN:-}
+      TAKTVIEW_PORT: "8000"
     restart: unless-stopped
 
 volumes:

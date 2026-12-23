@@ -13,14 +13,19 @@ import numpy as np
 
 from taktview.alerts import AlertDispatcher
 from taktview.capture import OpenCapture, ReconnectingCapture, SyntheticHandle, default_open_capture
+from taktview.catalog import ObjectCatalog
 from taktview.config import AppConfig, StationConfig, source_kind
+from taktview.counter import CountTracker
 from taktview.detector import Detector, build_detector
 from taktview.geometry import bbox_center, detection_in_zone
+from taktview.matcher import ObjectMatcher, build_matcher
 from taktview.metrics import Metrics
 from taktview.models import CameraHealth, Detection, StationObservation, StationStatus
 from taktview.privacy import ensure_privacy_mode, scan_persisted_frames
+from taktview.secrets import CameraSecrets
 from taktview.state_machine import StationStateMachine
 from taktview.storage import EventStore, make_event
+from taktview.synthetic import render_kit_reference
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +61,33 @@ class Pipeline:
         self.started_at = time.time()
         self.last_tick_at: float | None = None
         self.detector_error: str | None = None
+        self.matcher_error: str | None = None
+        self.secrets: CameraSecrets | None = None
+        self.catalog = ObjectCatalog(
+            config.object_counter.catalog_dir,
+            max_references=config.object_counter.max_references,
+            max_upload_bytes=config.object_counter.max_upload_bytes,
+        )
+        if config.object_counter.backend == "mock":
+            _seed_demo_catalog(self.catalog)
+        try:
+            self.matcher: ObjectMatcher = build_matcher(config.object_counter, self.catalog)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("object matcher init failed: %s", exc)
+            self.matcher_error = str(exc)
+            self.matcher = build_matcher(
+                config.object_counter.model_copy(update={"backend": "opencv"}),
+                self.catalog,
+            )
+        self.trackers: dict[str, CountTracker] = {
+            station.id: CountTracker(
+                min_dwell_s=config.object_counter.min_dwell_s,
+                exit_grace_s=config.object_counter.exit_grace_s,
+                cooldown_s=config.object_counter.cooldown_s,
+                max_match_dist=config.object_counter.max_match_dist,
+            )
+            for station in config.stations
+        }
 
         station_ids = [s.id for s in config.stations]
         if detector is not None:
@@ -127,6 +159,7 @@ class Pipeline:
                 if station.camera_id != camera.id:
                     continue
                 self._update_station(station, detections, now)
+                self._update_objects(station, frame, now, elapsed)
         self.last_tick_at = time.time()
         self._assert_privacy()
 
@@ -191,6 +224,48 @@ class Pipeline:
             )
         return health
 
+    def apply_camera_secrets(self) -> None:
+        secrets = getattr(self, "secrets", None)
+        if secrets is None:
+            return
+        for camera in list(self.config.cameras):
+            applied = secrets.apply(camera.id, camera.source)
+            capture = self.captures.get(camera.id)
+            if capture is not None and applied != camera.source:
+                capture.close()
+                secured = camera.model_copy(update={"source": applied})
+                self.captures[camera.id] = ReconnectingCapture(
+                    secured,
+                    opener=self._opener,
+                    clock=self._clock,
+                    sleeper=self._interruptible_sleep,
+                )
+
+    def apply_config(self, config: AppConfig) -> None:
+        with self._lock:
+            self.config = config
+        for capture in self.captures.values():
+            capture.close()
+        self.captures = {
+            camera.id: ReconnectingCapture(
+                camera, opener=self._opener, clock=self._clock, sleeper=self._interruptible_sleep
+            )
+            for camera in config.cameras
+        }
+        station_ids = [station.id for station in config.stations]
+        try:
+            self.detector = build_detector(config.detector, station_ids=station_ids)
+            self.detector_error = None
+        except Exception as exc:  # noqa: BLE001
+            self.detector_error = str(exc)
+        try:
+            self.matcher = build_matcher(config.object_counter, self.catalog)
+            self.matcher_error = None
+        except Exception as exc:  # noqa: BLE001
+            self.matcher_error = str(exc)
+        self.replace_stations(config.stations)
+        self.apply_camera_secrets()
+
     def replace_stations(self, stations: list[StationConfig]) -> None:
         now = self._clock()
         with self._lock:
@@ -206,6 +281,16 @@ class Pipeline:
                 self.machines.pop(stale, None)
                 self._centroids.pop(stale, None)
                 self._centroid_at.pop(stale, None)
+                self.trackers.pop(stale, None)
+            for station in stations:
+                if station.id not in self.trackers:
+                    cfg = self.config.object_counter
+                    self.trackers[station.id] = CountTracker(
+                        min_dwell_s=cfg.min_dwell_s,
+                        exit_grace_s=cfg.exit_grace_s,
+                        cooldown_s=cfg.cooldown_s,
+                        max_match_dist=cfg.max_match_dist,
+                    )
 
     def flush_open_states(self) -> None:
         now = self._clock()
@@ -329,6 +414,70 @@ class Pipeline:
         from pathlib import Path
 
         data_root = Path(self.config.database_path).parent
-        leaked = scan_persisted_frames(data_root)
+        catalog_root = Path(self.config.object_counter.catalog_dir).resolve()
+        leaked = [
+            path
+            for path in scan_persisted_frames(data_root)
+            if catalog_root not in path.resolve().parents and path.resolve() != catalog_root
+        ]
         if leaked:
             raise RuntimeError(f"privacy_mode violated; frame media on disk: {leaked}")
+
+    def _update_objects(
+        self, station: StationConfig, frame: np.ndarray, now: float, elapsed: float
+    ) -> None:
+        polygon = [(float(x), float(y)) for x, y in station.polygon]
+        profiles = self.catalog.list_profiles()
+        matches = self.matcher.match(frame, station.id, polygon, profiles, elapsed)
+        tracker = self.trackers.setdefault(
+            station.id,
+            CountTracker(
+                min_dwell_s=self.config.object_counter.min_dwell_s,
+                exit_grace_s=self.config.object_counter.exit_grace_s,
+                cooldown_s=self.config.object_counter.cooldown_s,
+                max_match_dist=self.config.object_counter.max_match_dist,
+            ),
+        )
+        completed = tracker.update(station.id, now, matches)
+        present = tracker.present(station.id, now)
+        names = {profile.id: profile.name for profile in profiles}
+        for profile in profiles:
+            self.metrics.set_objects_present(
+                station.camera_id,
+                station.id,
+                profile.name,
+                present.get(profile.id, 0),
+            )
+        for item in completed:
+            operator = station.operator_label
+            self.store.insert_count(
+                station.camera_id,
+                station.id,
+                operator,
+                item.object_id,
+                item.object_name,
+                1,
+                item.confidence,
+                item.dwell_s,
+            )
+            self.metrics.add_object_count(station.camera_id, station.id, item.object_name)
+            del names
+
+
+def _seed_demo_catalog(catalog: ObjectCatalog) -> None:
+    if catalog.list_profiles():
+        return
+    import cv2
+
+    profile = catalog.create(
+        "Demo kit",
+        ["station-a", "station-b"],
+        operator_label="",
+        similarity_threshold=0.55,
+        min_dwell_s=2.0,
+    )
+    for angle in (0, 1):
+        image = render_kit_reference(angle)
+        ok, buf = cv2.imencode(".png", image)
+        if ok:
+            catalog.add_reference(profile.id, buf.tobytes(), "image/png", f"kit-{angle}.png")

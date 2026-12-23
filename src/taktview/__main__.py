@@ -14,7 +14,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     host = os.environ.get("TAKTVIEW_HOST", "0.0.0.0")
-    port = int(os.environ.get("TAKTVIEW_PORT", "8080"))
+    port = int(os.environ.get("TAKTVIEW_PORT", "8000"))
     uvicorn.run("taktview.app:app", host=host, port=port, log_level="info")
 
 

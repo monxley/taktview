@@ -86,7 +86,33 @@ def render_frame(
             _draw_worker(frame, actor.bbox, working=actor.working, t=elapsed_s)
         if actor.phone and actor.phone_bbox is not None:
             _draw_phone(frame, actor.phone_bbox)
+        kit = kit_bbox(station_id, elapsed_s)
+        if kit is not None:
+            _draw_kit(frame, kit)
     return frame
+
+
+def kit_bbox(station_id: str, elapsed_s: float) -> tuple[float, float, float, float] | None:
+    """Demo kit that arrives, dwells, and leaves so counters can increment."""
+    offset = 10.0 if station_id.endswith(("b", "B")) else 0.0
+    t = _phase(elapsed_s, offset)
+    box = (0.70, 0.62, 0.84, 0.76) if station_id.endswith(("b", "B")) else (0.24, 0.62, 0.38, 0.76)
+    if 3.0 <= t < 11.0 or 15.0 <= t < 23.0:
+        return box
+    return None
+
+
+def render_kit_reference(angle: int = 0) -> np.ndarray:
+    """Synthetic object photo for the demo catalog. Not a camera frame."""
+    image = np.zeros((96, 96, 3), dtype=np.uint8)
+    image[:, :] = (36, 40, 44)
+    if angle % 2 == 0:
+        image[22:74, 18:78] = (20, 140, 210)
+        image[30:40, 26:70] = (16, 110, 180)
+    else:
+        image[18:78, 28:68] = (20, 140, 210)
+        image[26:36, 34:62] = (16, 110, 180)
+    return image
 
 
 def _px(value: float, size: int) -> int:
@@ -129,6 +155,15 @@ def _draw_worker(
         arm_y = torso_top + 10
         reach = int(8 + 6 * abs(np.sin(t * 8.0)))
         frame[arm_y : arm_y + 4, xb : min(w, xb + reach)] = (168, 176, 184)
+
+
+def _draw_kit(frame: np.ndarray, bbox: tuple[float, float, float, float]) -> None:
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = bbox
+    xa, ya, xb, yb = _px(x1, w), _px(y1, h), _px(x2, w), _px(y2, h)
+    frame[ya:yb, xa:xb] = (20, 140, 210)
+    mid = ya + max(2, (yb - ya) // 4)
+    frame[mid : mid + 3, xa + 3 : max(xa + 4, xb - 3)] = (16, 110, 180)
 
 
 def _draw_phone(frame: np.ndarray, bbox: tuple[float, float, float, float]) -> None:

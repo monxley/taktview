@@ -122,20 +122,25 @@ class OnnxDetector:
 
     def detect(self, frame: np.ndarray, elapsed_s: float) -> list[Detection]:
         del elapsed_s
-        blob = self._preprocess(frame)
+        blob = preprocess_frame(frame, self.input_w, self.input_h)
         outputs = self.session.run(None, {self.input_name: blob})
         return decode_onnx_outputs(
             outputs,
             person_ids=self.person_ids,
             phone_ids=self.phone_ids,
             confidence=self.config.confidence,
+            input_size=(self.input_w, self.input_h),
         )
 
-    def _preprocess(self, frame: np.ndarray) -> np.ndarray:
-        resized = cv2.resize(frame, (self.input_w, self.input_h))
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        chw = np.transpose(rgb, (2, 0, 1))
-        return np.expand_dims(chw, 0)
+
+def preprocess_frame(frame: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Resize, convert BGR→RGB, scale to 0..1, and return NCHW float32."""
+    if frame.ndim != 3 or frame.shape[2] != 3:
+        raise ValueError("detector expects a BGR frame with shape HxWx3")
+    resized = cv2.resize(frame, (width, height))
+    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    chw = np.transpose(rgb, (2, 0, 1))
+    return np.expand_dims(chw, 0)
 
 
 def decode_onnx_outputs(
@@ -143,17 +148,39 @@ def decode_onnx_outputs(
     person_ids: set[int],
     phone_ids: set[int],
     confidence: float,
+    input_size: tuple[int, int] | None = None,
 ) -> list[Detection]:
+    """Decode Apache-2.0 detector tensors.
+
+    Accepted contracts:
+    - RF-DETR / DETR / D-FINE / RT-DETR: logits [B,Q,C] and boxes [B,Q,4] (cx,cy,w,h)
+    - packed: boxes [N,4], scores [N], labels [N]
+    - concatenated rows [B,N,6] or [N,6]: x1,y1,x2,y2,score,class
+    - YOLOX / anchor-free: [B,N,85] or [N,85] = cx,cy,w,h,obj + 80 class scores
+    """
     arrays = [np.asarray(item) for item in outputs]
     if len(arrays) >= 2 and arrays[0].ndim == 3 and arrays[1].ndim == 3:
-        return _decode_detr(arrays[0], arrays[1], person_ids, phone_ids, confidence)
+        first, second = arrays[0], arrays[1]
+        if first.shape[-1] == 4 and second.shape[-1] != 4:
+            return _decode_detr(second, first, person_ids, phone_ids, confidence)
+        return _decode_detr(first, second, person_ids, phone_ids, confidence)
     if len(arrays) >= 3:
         return _decode_packed(arrays, person_ids, phone_ids, confidence)
-    if len(arrays) == 1 and arrays[0].ndim == 3:
-        # Some exports concatenate [x1,y1,x2,y2,score,class]
-        return _decode_concat(arrays[0], person_ids, phone_ids, confidence)
-    logger.warning("unrecognized ONNX output layout: %s", [a.shape for a in arrays])
-    return []
+    if len(arrays) == 1:
+        packed = arrays[0]
+        last = packed.shape[-1] if packed.ndim >= 2 else 0
+        if last == 85:
+            return _decode_yolox(packed, person_ids, phone_ids, confidence, input_size)
+        if packed.ndim in {2, 3} and last >= 6:
+            if packed.ndim == 2:
+                packed = packed[None, ...]
+            return _decode_concat(packed, person_ids, phone_ids, confidence)
+    shapes = [tuple(a.shape) for a in arrays]
+    raise ValueError(
+        "unrecognized ONNX output layout "
+        f"{shapes}. Expected DETR logits+boxes, packed boxes/scores/labels, "
+        "Nx6 rows, or YOLOX [N,85]."
+    )
 
 
 def _label_for(class_id: int, person_ids: set[int], phone_ids: set[int]) -> str | None:
@@ -242,6 +269,43 @@ def _decode_concat(
         if label is None:
             continue
         detections.append(Detection(label=label, confidence=score, bbox=(x1, y1, x2, y2)))
+    return detections
+
+
+def _decode_yolox(
+    packed: np.ndarray,
+    person_ids: set[int],
+    phone_ids: set[int],
+    confidence: float,
+    input_size: tuple[int, int] | None,
+) -> list[Detection]:
+    rows = packed[0] if packed.ndim == 3 else packed
+    width, height = input_size or (1, 1)
+    detections: list[Detection] = []
+    for row in rows:
+        if row.shape[0] < 85:
+            continue
+        cx, cy, w, h = [float(v) for v in row[:4]]
+        objectness = float(row[4])
+        class_scores = row[5:85]
+        class_id = int(np.argmax(class_scores))
+        score = objectness * float(class_scores[class_id])
+        if score < confidence:
+            continue
+        label = _label_for(class_id, person_ids, phone_ids)
+        if label is None:
+            continue
+        # Pixel boxes are common in YOLOX exports; normalize when values exceed 1.5.
+        if max(abs(cx), abs(cy), abs(w), abs(h)) > 1.5:
+            cx, w = cx / width, w / width
+            cy, h = cy / height, h / height
+        detections.append(
+            Detection(
+                label=label,
+                confidence=score,
+                bbox=(cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0),
+            )
+        )
     return detections
 
 

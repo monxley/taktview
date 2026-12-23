@@ -35,3 +35,6 @@ models/*.onnx
 taktview_dashboard*.png
 taktview_zone_editor.png
 taktview_compose_dashboard.png
+taktview_login.png
+taktview_wizard_step*.png
+taktview_change_password.png

@@ -45,6 +45,18 @@ class Metrics:
             "Detector latency per sampled frame",
             registry=self.registry,
         )
+        self.object_count = Counter(
+            "taktview_object_count_total",
+            "Completed object counts",
+            ["camera_id", "station_id", "object_name"],
+            registry=self.registry,
+        )
+        self.objects_present = Gauge(
+            "taktview_objects_present",
+            "Objects currently on the station table",
+            ["camera_id", "station_id", "object_name"],
+            registry=self.registry,
+        )
         self._seen_errors: dict[str, int] = {}
         self._seen_reconnects: dict[str, int] = {}
 
@@ -73,6 +85,20 @@ class Metrics:
 
     def observe_inference(self, latency_s: float) -> None:
         self.inference_latency.observe(latency_s)
+
+    def add_object_count(
+        self, camera_id: str, station_id: str, object_name: str, count: int = 1
+    ) -> None:
+        self.object_count.labels(
+            camera_id=camera_id, station_id=station_id, object_name=object_name
+        ).inc(count)
+
+    def set_objects_present(
+        self, camera_id: str, station_id: str, object_name: str, present: int
+    ) -> None:
+        self.objects_present.labels(
+            camera_id=camera_id, station_id=station_id, object_name=object_name
+        ).set(present)
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

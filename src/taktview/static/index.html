@@ -26,9 +26,24 @@
         <dt>Detector</dt>
         <dd id="detector-label">—</dd>
       </div>
+      <div>
+        <dt>Auth</dt>
+        <dd id="auth-label" class="auth-pill">off (local)</dd>
+      </div>
     </dl>
-    <a class="btn" href="/api/events.csv" download>Download CSV</a>
+    <button type="button" class="btn" id="btn-wizard">Setup wizard</button>
+    <button type="button" class="btn" id="btn-csv">Download CSV</button>
+    <button type="button" class="btn" id="btn-logout">Log out</button>
   </header>
+
+  <section class="auth-bar" id="auth-bar" hidden>
+    <label>
+      API token
+      <input id="api-token" type="password" autocomplete="off">
+    </label>
+    <button type="button" class="btn primary" id="btn-auth">Unlock dashboard</button>
+    <p class="hint" id="auth-status" role="status"></p>
+  </section>
 
   <main>
     <section class="summary" aria-labelledby="summary-heading">
@@ -45,6 +60,39 @@
     <section aria-labelledby="stations-heading">
       <h2 id="stations-heading">Stations</h2>
       <div class="station-grid" id="station-grid"></div>
+    </section>
+
+    <section class="timeline-pane" aria-labelledby="timeline-heading">
+      <div class="pane-head">
+        <h2 id="timeline-heading">Shift timeline</h2>
+        <ul class="legend" id="timeline-legend">
+          <li><span class="swatch active"></span>active</li>
+          <li><span class="swatch idle"></span>idle</li>
+          <li><span class="swatch absent"></span>absent</li>
+          <li><span class="swatch phone"></span>phone</li>
+        </ul>
+      </div>
+      <div class="timeline-axis" id="timeline-axis" aria-hidden="true"></div>
+      <div class="timeline-rows" id="timeline-rows"></div>
+      <div class="timeline-tooltip" id="timeline-tooltip" hidden></div>
+    </section>
+
+    <section class="object-pane" aria-labelledby="object-heading">
+      <div class="pane-head">
+        <h2 id="object-heading">Object counter and reference catalog</h2>
+        <button type="button" class="btn" id="btn-count-csv">Download count CSV</button>
+      </div>
+      <p class="hint">Upload photos of the box or kit only. Camera video is never saved.</p>
+      <form id="object-form" class="object-form">
+        <label>Object name <input id="object-name" type="text" autocomplete="off"></label>
+        <label>Stations <input id="object-stations" type="text" value="station-a,station-b"></label>
+        <label>Operator label <input id="object-operator" type="text" autocomplete="off"></label>
+        <label>Photos from different angles <input id="object-files" type="file" accept="image/jpeg,image/png" multiple></label>
+        <button type="submit" class="btn primary">Save object</button>
+      </form>
+      <p class="status-line" id="object-status" role="status"></p>
+      <ul class="kpi-row" id="object-totals"></ul>
+      <ul id="object-list" class="event-log"></ul>
     </section>
 
     <section class="workspace" aria-labelledby="camera-heading">
@@ -86,11 +134,46 @@
         <h2>Event log</h2>
         <p class="hint">Anonymized zone events only. No identity fields.</p>
         <ol class="event-log" id="event-log"></ol>
-        <h2>Shift timeline</h2>
-        <ol class="timeline" id="timeline"></ol>
       </aside>
     </section>
   </main>
+
+  <div class="wizard-overlay" id="wizard" hidden>
+    <div class="wizard-card">
+      <h2 id="wizard-title">Setup</h2>
+      <p class="hint" id="wizard-help">Pick a camera, mark the desk, then start monitoring.</p>
+      <div id="wizard-step-1">
+        <div class="choice-row">
+          <button type="button" class="btn" data-source="synthetic">Built-in demo</button>
+          <button type="button" class="btn" id="btn-probe">Find USB cameras</button>
+          <button type="button" class="btn" data-source="file">Video file</button>
+          <button type="button" class="btn" data-source="rtsp">IP camera</button>
+        </div>
+        <label>Camera address or file name <input id="wizard-source" type="text" value="synthetic"></label>
+        <label>Camera username <input id="wizard-cam-user" type="text" autocomplete="off"></label>
+        <label>Camera password <input id="wizard-cam-pass" type="password" autocomplete="off"></label>
+        <button type="button" class="btn" id="btn-test-camera">Test camera</button>
+        <div class="preview-box"><img id="wizard-preview" alt="Camera preview"></div>
+      </div>
+      <div id="wizard-step-2" hidden>
+        <p class="hint">Drag a rectangle on the preview, or use the demo desks.</p>
+        <canvas id="wizard-canvas" width="640" height="360"></canvas>
+        <label>Desk name <input id="wizard-desk" type="text" value="Bench 1"></label>
+        <label>Operator label <input id="wizard-operator" type="text"></label>
+        <button type="button" class="btn" id="btn-demo-desks">Use demo desks</button>
+      </div>
+      <div id="wizard-step-3" hidden>
+        <label>Object photos <input id="wizard-files" type="file" accept="image/jpeg,image/png" multiple></label>
+        <button type="button" class="btn" id="btn-skip-objects">Skip for now</button>
+      </div>
+      <p class="status-line" id="wizard-status" role="status"></p>
+      <div class="wizard-actions">
+        <button type="button" class="btn" id="wizard-back">Back</button>
+        <button type="button" class="btn primary" id="wizard-next">Next</button>
+        <button type="button" class="btn primary" id="wizard-start" hidden>Start monitoring</button>
+      </div>
+    </div>
+  </div>
 
   <footer>
     <p>Local-first monitor. No face recognition. Frames are discarded after inference.</p>

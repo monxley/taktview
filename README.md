@@ -1,103 +1,66 @@
 # Taktview
 
-Local-first shopfloor workstation analytics and safety monitor. Taktview watches stations for occupancy, idle time, and phone-in-zone events so a cell can recover uptime and takt. It is not a face-recognition or video-archive product.
+**So simple even a 5-year-old can set it up.**
 
-- Apache-2.0
-- OpenCV capture + ONNX Runtime detection
-- Privacy mode on by default: frames stay in RAM, SQLite keeps anonymized zone events only
-- Demo stream and mock detector so `docker compose up` works without a camera or model weights
+Taktview watches workstations for occupancy, idle time, and completed kits. It stays on your machine. Camera video is not saved.
 
-## Quickstart
+## Quickstart (about 2 minutes)
+
+Linux or macOS:
+
+```bash
+./install.sh
+```
+
+Windows PowerShell:
+
+```powershell
+.\install.ps1
+```
+
+Or with Docker:
 
 ```bash
 docker compose up --build
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The default config uses the built-in synthetic line (`source: synthetic`) and the `mock` detector. You should see two stations change among `active`, `idle`, `absent`, and `phone` within about a minute.
+Then:
 
-Without Docker:
+1. Open [http://localhost:8000](http://localhost:8000).
+2. Log in with the one-time username `AdminTakt` and the unique password printed by the installer (also in `data/initial-admin.txt`).
+3. Set your own password.
+4. Keep the built-in demo, or use the Setup wizard to pick a camera and mark a desk.
+5. Watch the live dashboard and box counter.
 
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-TAKTVIEW_CONFIG=config.example.yaml python -m taktview
-```
+Every install gets its own random first password. There is no shared default password in this repository.
 
-Point a camera at an MP4 by editing `config.yaml`:
+If Docker is missing, `./install.sh --local` uses a Python environment instead.
 
-```yaml
-cameras:
-  - id: cam-1
-    name: Cell 1
-    source: /data/cell1.mp4   # or rtsp://... or USB index 0
-    sample_fps: 3
-```
+## Security
 
-Mount the file into the container if you use Compose.
+- Login is required for the dashboard, camera previews, setup, uploads, CSV export, and `/metrics`.
+- `/api/health` only returns `{"status":"ok"}`.
+- Use HTTPS through a reverse proxy such as Caddy or Nginx when you open Taktview from anywhere other than `localhost`.
+- Optional automation token: set `TAKTVIEW_API_TOKEN` and send `Authorization: Bearer ...`.
+- Headless deploys can set `TAKTVIEW_ADMIN_USER` and `TAKTVIEW_ADMIN_PASS`. If those are set before first boot, the generated password file is not used.
+- Camera passwords are stored in `data/camera-secrets.json` with mode `0600` and are never returned by the API.
+- See [SECURITY.md](SECURITY.md).
 
-## Privacy by design
+## What you get
 
-| Rule | MVP behavior |
-| --- | --- |
-| Face recognition | Not implemented, and not planned |
-| Raw video on disk | Not written while `privacy_mode: true` (required) |
-| Snapshots | Served from RAM for zone setup only, `Cache-Control: no-store` |
-| Database | `timestamp`, `camera_id`, `station_id`, `state`, `duration_s`, `metadata_json` |
-
-See [SECURITY.md](SECURITY.md) for the threat model and honest limitations.
+- Live station states: `active`, `idle`, `absent`, `phone`
+- Color shift timeline
+- Object counter from reference photos of a box or kit
+- Zone editor on a RAM snapshot
+- CSV export and Prometheus metrics
 
 ## Detection backends
 
-Set `detector.backend` in config:
+Default demo mode needs no model download. For a real camera you can later use an Apache-2.0 ONNX detector. Details: [docs/models.md](docs/models.md).
 
-- `mock` — deterministic demo detections (default)
-- `motion` — OpenCV background subtraction
-- `onnx` — Apache-2.0 COCO model through ONNX Runtime
+**Do not use Ultralytics YOLO or the `ultralytics` package.** Those are AGPL-3.0. **Do not bundle RF-DETR Atto / Femto / Pico / XL / 2XL** (PML 1.0).
 
-Use **RF-DETR Nano / Small / Medium / Large**, **D-FINE**, or **RT-DETR** ONNX exports. Details and checksum slot: [docs/models.md](docs/models.md).
-
-**Do not use Ultralytics YOLO (v5/v8/v11/YOLO26) or the `ultralytics` package.** Those are AGPL-3.0. **Do not bundle RF-DETR Atto / Femto / Pico / XL / 2XL** — those checkpoints are PML 1.0.
-
-## Station states
-
-Each ROI polygon is a station. Coordinates are normalized `0..1` so a snapshot resize does not break zones.
-
-| State | Meaning |
-| --- | --- |
-| `active` | Person in zone, motion above threshold, no phone hold |
-| `absent` | No person for `absent_after_s` |
-| `idle` | Person present, motion below `motion_threshold` for `idle_after_s` |
-| `phone` | `cell phone` in zone for `phone_after_s` |
-
-Hysteresis (`present_after_s`, hold timers, alert cooldown) keeps brief walk-bys from flapping the board.
-
-## HTTP surface
-
-- `/` dashboard and canvas zone editor
-- `/api/health`, `/api/stations`, `/api/events`, `/api/summary`
-- `/api/events.csv`
-- `/api/cameras/{id}/snapshot`
-- `PUT /api/stations` saves polygons and thresholds to `config.yaml`
-- `/metrics` Prometheus text
-
-Optional Telegram / webhook alerts read tokens from environment variables named in config. If unset, alerts are dry-run logged.
-
-## Hardware guide
-
-These are deployment classes, not measurements from this repository:
-
-- **Pilot, 1–3 cameras, CPU:** Intel N100 / N150 mini-PC, 16 GB RAM
-- **Cell, 4–8 cameras:** NVIDIA Jetson Orin Nano Super 8 GB plus NVMe
-- **Plant, 10–30+ cameras:** local server with a modest NVIDIA GPU, existing RTSP cameras
-
-Sample at 2–5 FPS. Full-rate decode is unnecessary for occupancy.
-
-## Roadmap
-
-v0.2+ candidates: PPE, machine stack-light status, 5S leftover tools, takt-time / bottleneck between stations, ESD / electronics assembly presence. Enterprise plugins (MES, SSO) stay out of this Apache-2.0 core.
-
-## Development
+## Developer checks
 
 ```bash
 pip install -e ".[dev]"
@@ -107,19 +70,13 @@ mypy src/taktview
 pytest
 ```
 
-## Verified locally (this revision)
+## Hardware
 
-These are results from the machine that prepared the MVP, not production camera claims:
+Pilot cells can run on an Intel N100/N150 mini-PC. Larger cells can use a Jetson Orin Nano Super or a local GPU server. These are deployment classes, not measurements from this repository.
 
-- `ruff check src tests`, `ruff format --check src tests`, and `mypy src/taktview` passed
-- `pytest`: 27 tests passed
-- `docker compose up --build` served the synthetic demo on port 8080
-- `/api/health` reported `privacy_mode: true`, detector `mock`, camera `synthetic`
-- `/api/events.csv` and `/metrics` returned 200
-- The Compose data volume contained `config.yaml` and `taktview.db` only (no JPEG/PNG/MP4)
-- The image package list did not include `ultralytics`
+## Roadmap
 
-A real `RF-DETR-Nano` ONNX export was not run here. Plug one in with [docs/models.md](docs/models.md) before using `detector.backend: onnx`.
+PPE, stack lights, 5S, takt/bottleneck, and ESD checks can come later. The Apache-2.0 core stays local-first.
 
 ## License
 
