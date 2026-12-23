@@ -1,0 +1,18 @@
+services:
+  taktview:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - taktview-data:/app/data
+      - ./models:/app/models
+    environment:
+      TAKTVIEW_CONFIG: /app/data/config.yaml
+      # Optional alerts — set these in the shell or an untracked .env file.
+      TAKTVIEW_TELEGRAM_BOT_TOKEN: ${TAKTVIEW_TELEGRAM_BOT_TOKEN:-}
+      TAKTVIEW_TELEGRAM_CHAT_ID: ${TAKTVIEW_TELEGRAM_CHAT_ID:-}
+      TAKTVIEW_WEBHOOK_URL: ${TAKTVIEW_WEBHOOK_URL:-}
+    restart: unless-stopped
+
+volumes:
+  taktview-data:

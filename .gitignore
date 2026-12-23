@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Runtime data (never commit video, snapshots, or local DBs)
+data/
+*.db
+*.db-journal
+config.yaml
+models/*.onnx
+!models/.gitkeep
+
+# Secrets
+.env
+.env.*
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Local verification artifacts
+.playwright-mcp/
+taktview_dashboard*.png
+taktview_zone_editor.png
+taktview_compose_dashboard.png

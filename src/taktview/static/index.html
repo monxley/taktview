@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Taktview</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Taktview</h1>
+      <p class="tagline">Workstation uptime and safety</p>
+    </div>
+    <dl class="top-meta">
+      <div>
+        <dt>Health</dt>
+        <dd id="health-label">starting</dd>
+      </div>
+      <div>
+        <dt>Privacy</dt>
+        <dd id="privacy-label">on</dd>
+      </div>
+      <div>
+        <dt>Detector</dt>
+        <dd id="detector-label">—</dd>
+      </div>
+    </dl>
+    <a class="btn" href="/api/events.csv" download>Download CSV</a>
+  </header>
+
+  <main>
+    <section class="summary" aria-labelledby="summary-heading">
+      <h2 id="summary-heading">Shift summary</h2>
+      <ul class="kpi-row" id="kpi-row">
+        <li><span class="kpi-value" id="kpi-util">—</span><span class="kpi-label">Utilization</span></li>
+        <li><span class="kpi-value" id="kpi-active">—</span><span class="kpi-label">Active</span></li>
+        <li><span class="kpi-value" id="kpi-absent">—</span><span class="kpi-label">Absent</span></li>
+        <li><span class="kpi-value" id="kpi-idle">—</span><span class="kpi-label">Idle</span></li>
+        <li><span class="kpi-value" id="kpi-phone">—</span><span class="kpi-label">Phone events</span></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="stations-heading">
+      <h2 id="stations-heading">Stations</h2>
+      <div class="station-grid" id="station-grid"></div>
+    </section>
+
+    <section class="workspace" aria-labelledby="camera-heading">
+      <div class="camera-pane">
+        <div class="pane-head">
+          <h2 id="camera-heading">Camera zones</h2>
+          <label class="inline">
+            Camera
+            <select id="camera-select"></select>
+          </label>
+        </div>
+        <p class="hint">Snapshots stay in RAM. Draw a polygon on the frame, then save zones to config.</p>
+        <div class="canvas-wrap">
+          <canvas id="zone-canvas" width="960" height="540" aria-label="Camera snapshot and zone editor"></canvas>
+        </div>
+        <div class="editor-toolbar">
+          <button type="button" class="btn" id="btn-draw">Draw zone</button>
+          <button type="button" class="btn" id="btn-close-poly">Close polygon</button>
+          <button type="button" class="btn" id="btn-refresh">Refresh snapshot</button>
+          <button type="button" class="btn primary" id="btn-save">Save zones</button>
+        </div>
+        <form id="zone-form" class="zone-form">
+          <label>Zone name <input id="zone-name" name="name" type="text" autocomplete="off"></label>
+          <label>Present after (s) <input id="zone-present" name="present" type="number" min="0" step="0.5"></label>
+          <label>Absent after (s) <input id="zone-absent" name="absent" type="number" min="0" step="0.5"></label>
+          <label>Phone after (s) <input id="zone-phone" name="phone" type="number" min="0" step="0.5"></label>
+          <label>Idle after (s) <input id="zone-idle" name="idle" type="number" min="0" step="0.5"></label>
+          <label>Motion threshold <input id="zone-motion" name="motion" type="number" min="0" step="0.001"></label>
+          <label>Alert cooldown (s) <input id="zone-cooldown" name="cooldown" type="number" min="0" step="1"></label>
+          <div class="form-actions">
+            <button type="button" class="btn" id="btn-apply">Apply to selected zone</button>
+            <button type="button" class="btn danger" id="btn-delete">Delete zone</button>
+          </div>
+        </form>
+        <p class="status-line" id="editor-status" role="status"></p>
+      </div>
+
+      <aside class="side-pane">
+        <h2>Event log</h2>
+        <p class="hint">Anonymized zone events only. No identity fields.</p>
+        <ol class="event-log" id="event-log"></ol>
+        <h2>Shift timeline</h2>
+        <ol class="timeline" id="timeline"></ol>
+      </aside>
+    </section>
+  </main>
+
+  <footer>
+    <p>Local-first monitor. No face recognition. Frames are discarded after inference.</p>
+  </footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>

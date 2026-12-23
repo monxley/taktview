@@ -1,0 +1,65 @@
+# Taktview MVP v0.1 — copy to config.yaml or let the container seed /app/data/config.yaml.
+# Tokens belong in environment variables, never in this file.
+
+privacy_mode: true
+database_path: data/taktview.db
+config_writable: true
+
+detector:
+  # mock: deterministic demo detections (default, no weights)
+  # motion: OpenCV background-subtraction baseline
+  # onnx: Apache-2.0 COCO ONNX model (RF-DETR Nano/Small/Medium/Large, D-FINE, RT-DETR)
+  backend: mock
+  onnx_path: models/detector.onnx
+  onnx_sha256: ""
+  confidence: 0.45
+  # COCO class ids. Override if your export uses a different label map.
+  person_class_ids: [0]
+  phone_class_ids: [67]
+
+alerts:
+  telegram:
+    bot_token_env: TAKTVIEW_TELEGRAM_BOT_TOKEN
+    chat_id_env: TAKTVIEW_TELEGRAM_CHAT_ID
+  webhook:
+    url_env: TAKTVIEW_WEBHOOK_URL
+
+cameras:
+  - id: cam-demo
+    name: Demo line
+    source: synthetic
+    sample_fps: 4
+    reconnect:
+      initial_backoff_s: 1.0
+      max_backoff_s: 30.0
+      multiplier: 2.0
+
+stations:
+  - id: station-a
+    name: Assembly A
+    camera_id: cam-demo
+    polygon:
+      - [0.06, 0.18]
+      - [0.48, 0.18]
+      - [0.48, 0.88]
+      - [0.06, 0.88]
+    present_after_s: 1.5
+    absent_after_s: 4.0
+    phone_after_s: 3.0
+    idle_after_s: 5.0
+    motion_threshold: 0.015
+    alert_cooldown_s: 20.0
+  - id: station-b
+    name: Pack-out B
+    camera_id: cam-demo
+    polygon:
+      - [0.52, 0.18]
+      - [0.94, 0.18]
+      - [0.94, 0.88]
+      - [0.52, 0.88]
+    present_after_s: 1.5
+    absent_after_s: 4.0
+    phone_after_s: 3.0
+    idle_after_s: 5.0
+    motion_threshold: 0.015
+    alert_cooldown_s: 20.0

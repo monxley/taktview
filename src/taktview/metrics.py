@@ -1,0 +1,78 @@
+"""Prometheus metrics for station state, capture health, and inference."""
+
+from __future__ import annotations
+
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+
+from taktview.models import STATION_STATES, StationState
+
+
+class Metrics:
+    def __init__(self) -> None:
+        self.registry = CollectorRegistry()
+        self.station_state = Gauge(
+            "taktview_station_state",
+            "1 if the station is currently in this state",
+            ["station_id", "state"],
+            registry=self.registry,
+        )
+        self.state_duration = Counter(
+            "taktview_station_state_duration_seconds_total",
+            "Accumulated seconds spent in each station state",
+            ["station_id", "state"],
+            registry=self.registry,
+        )
+        self.camera_fps = Gauge(
+            "taktview_camera_fps",
+            "Sampled capture FPS",
+            ["camera_id"],
+            registry=self.registry,
+        )
+        self.capture_errors = Counter(
+            "taktview_capture_errors_total",
+            "Capture open/read errors",
+            ["camera_id"],
+            registry=self.registry,
+        )
+        self.capture_reconnects = Counter(
+            "taktview_capture_reconnects_total",
+            "Capture reconnect attempts after a drop",
+            ["camera_id"],
+            registry=self.registry,
+        )
+        self.inference_latency = Histogram(
+            "taktview_inference_latency_seconds",
+            "Detector latency per sampled frame",
+            registry=self.registry,
+        )
+        self._seen_errors: dict[str, int] = {}
+        self._seen_reconnects: dict[str, int] = {}
+
+    def set_station_state(self, station_id: str, state: StationState) -> None:
+        for candidate in STATION_STATES:
+            self.station_state.labels(station_id=station_id, state=candidate).set(
+                1.0 if candidate == state else 0.0
+            )
+
+    def add_state_duration(self, station_id: str, state: StationState, duration_s: float) -> None:
+        if duration_s > 0:
+            self.state_duration.labels(station_id=station_id, state=state).inc(duration_s)
+
+    def set_camera_fps(self, camera_id: str, fps: float) -> None:
+        self.camera_fps.labels(camera_id=camera_id).set(fps)
+
+    def sync_capture_counters(self, camera_id: str, errors: int, reconnects: int) -> None:
+        prev_err = self._seen_errors.get(camera_id, 0)
+        prev_rec = self._seen_reconnects.get(camera_id, 0)
+        if errors > prev_err:
+            self.capture_errors.labels(camera_id=camera_id).inc(errors - prev_err)
+        if reconnects > prev_rec:
+            self.capture_reconnects.labels(camera_id=camera_id).inc(reconnects - prev_rec)
+        self._seen_errors[camera_id] = errors
+        self._seen_reconnects[camera_id] = reconnects
+
+    def observe_inference(self, latency_s: float) -> None:
+        self.inference_latency.observe(latency_s)
+
+    def render(self) -> bytes:
+        return generate_latest(self.registry)
