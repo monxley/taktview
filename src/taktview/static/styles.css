@@ -78,12 +78,125 @@ main {
   gap: 1.25rem;
 }
 
-.summary, .camera-pane, .side-pane, .station-card, .timeline-pane, .auth-bar {
+.summary, .camera-pane, .side-pane, .station-card, .timeline-pane, .auth-bar, .recordings-pane {
   background: var(--panel);
   border: 1px solid var(--line);
 }
 
-.summary, .camera-pane, .side-pane, .timeline-pane, .auth-bar { padding: 0.9rem 1rem; }
+.summary, .camera-pane, .side-pane, .timeline-pane, .auth-bar, .recordings-pane { padding: 0.9rem 1rem; }
+
+.tabbar {
+  display: flex;
+  gap: 0.45rem;
+  padding: 0.7rem 1.25rem 0;
+}
+
+.tab.active {
+  border-color: var(--steel);
+}
+
+.privacy-banner {
+  margin: 0.8rem 1.25rem 0;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+
+.privacy-banner[data-state="on"] {
+  border-color: var(--idle);
+  color: #f0ddb0;
+}
+
+.disk-bar {
+  height: 0.7rem;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  margin: 0.7rem 0 0.3rem;
+}
+
+.disk-bar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--steel);
+}
+
+.recording-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin: 0.9rem 0;
+}
+
+.recording-form label, .filter-row label, .check {
+  display: grid;
+  gap: 0.2rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.recording-form .form-actions {
+  grid-column: 1 / -1;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: end;
+}
+
+.recording-table-wrap {
+  overflow: auto;
+}
+
+.recording-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.recording-table th, .recording-table td {
+  text-align: left;
+  padding: 0.45rem 0.35rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.badge {
+  display: inline-block;
+  margin-right: 0.3rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 12, 14, 0.82);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  z-index: 9;
+}
+
+.preview-overlay[hidden] { display: none; }
+
+.preview-card {
+  width: min(52rem, 100%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 1rem;
+}
+
+.preview-card video {
+  width: 100%;
+  background: #0f1214;
+}
+
+#recordings-main[hidden], #dashboard-main[hidden] { display: none; }
 
 .auth-bar {
   margin: 0.9rem 1.25rem 0;
@@ -438,6 +551,7 @@ footer {
 #wizard-step-1[hidden],
 #wizard-step-2[hidden],
 #wizard-step-3[hidden],
+#wizard-step-4[hidden],
 #wizard-start[hidden],
 #wizard-next[hidden] {
   display: none;
@@ -556,4 +670,5 @@ input[type="file"]:focus-visible {
   .timeline-row { grid-template-columns: 1fr; }
   .event-log { max-height: calc(5 * 3.35rem); }
   .object-form { grid-template-columns: 1fr; }
+  .recording-form { grid-template-columns: 1fr 1fr; }
 }

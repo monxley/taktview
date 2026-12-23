@@ -16,6 +16,10 @@ DetectorPreset = Literal["custom", "rfdetr", "dfine", "rtdetr"]
 DetectorProvider = Literal["cpu", "openvino", "cuda"]
 RfDetrVariant = Literal["nano", "small", "medium", "large"]
 ZoneType = Literal["workstation", "danger_zone"]
+RecordingMode = Literal["off", "event", "continuous"]
+RecordingCodec = Literal["h264", "h265", "mjpeg", "copy", "libx264", "libx265"]
+RecordingPreset = Literal["ultrafast", "veryfast", "fast", "medium"]
+RecordingScale = Literal["", "640x360", "1280x720", "1920x1080"]
 FORBIDDEN_RFDETR_VARIANTS = frozenset({"atto", "femto", "pico", "xl", "2xl", "xxl"})
 
 
@@ -37,6 +41,7 @@ class CameraConfig(BaseModel):
     source: str | int
     sample_fps: float = Field(default=3.0, ge=0.2, le=30.0)
     reconnect: ReconnectConfig = Field(default_factory=ReconnectConfig)
+    recording: RecordingOverride | None = None
 
     @field_validator("source")
     @classmethod
@@ -61,6 +66,7 @@ class StationConfig(BaseModel):
     motion_threshold: float = Field(default=0.02, ge=0)
     alert_cooldown_s: float = Field(default=120.0, ge=0)
     operator_label: str = ""
+    recording: RecordingOverride | None = None
 
     @field_validator("name")
     @classmethod
@@ -141,6 +147,99 @@ class AlertConfig(BaseModel):
     webhook: WebhookAlertConfig = Field(default_factory=WebhookAlertConfig)
 
 
+class CompressionConfig(BaseModel):
+    enabled: bool = True
+    codec: RecordingCodec = "h264"
+    preset: RecordingPreset = "veryfast"
+    crf: int = Field(default=28, ge=18, le=40)
+    bitrate_kbps: int | None = Field(default=None, ge=64, le=50000)
+    max_fps: int | None = Field(default=None, ge=1, le=60)
+    scale: RecordingScale = ""
+    audio: bool = False
+
+    @field_validator("codec")
+    @classmethod
+    def codec_allow_list(cls, value: str) -> str:
+        allowed = {"h264", "h265", "mjpeg", "copy", "libx264", "libx265"}
+        if value not in allowed:
+            raise ValueError("codec must be h264, h265, mjpeg, copy, libx264, or libx265")
+        return value
+
+    @model_validator(mode="after")
+    def audio_stays_off_unless_explicit(self) -> CompressionConfig:
+        if self.audio:
+            # Shopfloor audio is never captured silently; the flag must be explicit.
+            object.__setattr__(self, "audio", True)
+        return self
+
+
+class RetentionConfig(BaseModel):
+    max_age_hours: int = Field(default=168, ge=1, le=8760)
+    max_disk_mb: int = Field(default=10240, ge=16, le=1_048_576)
+    cleanup_interval_seconds: int = Field(default=60, ge=5, le=3600)
+
+
+class EncryptionConfig(BaseModel):
+    enabled: bool = False
+    algorithm: Literal["aes-256-gcm"] = "aes-256-gcm"
+
+
+class RecordingConfig(BaseModel):
+    enabled: bool = False
+    mode: RecordingMode = "off"
+    pre_event_seconds: int = Field(default=10, ge=0, le=120)
+    post_event_seconds: int = Field(default=20, ge=1, le=300)
+    segment_seconds: int = Field(default=60, ge=5, le=600)
+    compression: CompressionConfig = Field(default_factory=CompressionConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    encryption: EncryptionConfig = Field(default_factory=EncryptionConfig)
+    storage_dir: str = "data/recordings"
+
+    @field_validator("storage_dir")
+    @classmethod
+    def storage_stays_in_data(cls, value: str) -> str:
+        from taktview.recording.paths import RecordingPathError, normalize_storage_dir
+
+        try:
+            normalize_storage_dir(value)
+        except RecordingPathError as exc:
+            raise ValueError(str(exc)) from exc
+        return value
+
+    @model_validator(mode="after")
+    def off_when_disabled(self) -> RecordingConfig:
+        if not self.enabled:
+            object.__setattr__(self, "mode", "off")
+        elif self.mode == "off":
+            object.__setattr__(self, "enabled", False)
+        return self
+
+
+class RecordingOverride(BaseModel):
+    enabled: bool | None = None
+    mode: RecordingMode | None = None
+    pre_event_seconds: int | None = Field(default=None, ge=0, le=120)
+    post_event_seconds: int | None = Field(default=None, ge=1, le=300)
+    segment_seconds: int | None = Field(default=None, ge=5, le=600)
+    compression: CompressionConfig | None = None
+    retention: RetentionConfig | None = None
+    encryption: EncryptionConfig | None = None
+    storage_dir: str | None = None
+
+    @field_validator("storage_dir")
+    @classmethod
+    def storage_stays_in_data(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        from taktview.recording.paths import RecordingPathError, normalize_storage_dir
+
+        try:
+            normalize_storage_dir(value)
+        except RecordingPathError as exc:
+            raise ValueError(str(exc)) from exc
+        return value
+
+
 class AppConfig(BaseModel):
     privacy_mode: bool = True
     setup_complete: bool = True
@@ -149,6 +248,7 @@ class AppConfig(BaseModel):
     detector: DetectorConfig = Field(default_factory=DetectorConfig)
     object_counter: ObjectCounterConfig = Field(default_factory=ObjectCounterConfig)
     alerts: AlertConfig = Field(default_factory=AlertConfig)
+    recording: RecordingConfig = Field(default_factory=RecordingConfig)
     cameras: list[CameraConfig]
     stations: list[StationConfig]
 
@@ -180,7 +280,52 @@ class AppConfig(BaseModel):
             used.add(key)
         if not self.cameras:
             raise ValueError("at least one camera is required")
+        data_dir = Path(self.database_path).expanduser().resolve().parent
+        from taktview.recording.paths import RecordingPathError, resolve_storage_dir
+
+        try:
+            resolve_storage_dir(self.recording.storage_dir, data_dir)
+            for camera in self.cameras:
+                if camera.recording and camera.recording.storage_dir:
+                    resolve_storage_dir(camera.recording.storage_dir, data_dir)
+            for station in self.stations:
+                if station.recording and station.recording.storage_dir:
+                    resolve_storage_dir(station.recording.storage_dir, data_dir)
+        except RecordingPathError as exc:
+            raise ValueError(str(exc)) from exc
         return self
+
+
+def _merge_recording(base: RecordingConfig, override: RecordingOverride | None) -> RecordingConfig:
+    if override is None:
+        return base
+    payload = base.model_dump()
+    incoming = override.model_dump(exclude_none=True)
+    for key, value in incoming.items():
+        payload[key] = value
+    merged = RecordingConfig.model_validate(payload)
+    if override.enabled is True and override.mode is None and merged.mode == "off":
+        merged = merged.model_copy(update={"mode": "continuous"})
+    return merged
+
+
+def resolve_camera_recording(config: AppConfig, camera_id: str) -> RecordingConfig:
+    camera = next((item for item in config.cameras if item.id == camera_id), None)
+    override = camera.recording if camera is not None else None
+    return _merge_recording(config.recording, override)
+
+
+def resolve_station_recording(config: AppConfig, station_id: str) -> RecordingConfig:
+    station = next((item for item in config.stations if item.id == station_id), None)
+    if station is None:
+        return config.recording
+    camera_resolved = resolve_camera_recording(config, station.camera_id)
+    return _merge_recording(camera_resolved, station.recording)
+
+
+CameraConfig.model_rebuild()
+StationConfig.model_rebuild()
+AppConfig.model_rebuild()
 
 
 def default_config_path() -> Path:

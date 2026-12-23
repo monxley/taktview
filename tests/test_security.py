@@ -25,6 +25,11 @@ PROTECTED = [
     "/api/object-counts.csv",
     "/api/objects",
     "/api/cameras/cam-demo/snapshot",
+    "/api/recordings",
+    "/api/recordings/settings",
+    "/api/settings",
+    "/api/recordings/1/stream",
+    "/api/recordings/1/download",
 ]
 
 

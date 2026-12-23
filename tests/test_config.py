@@ -10,6 +10,9 @@ from taktview.config import AppConfig, load_config, redact_source
 def test_example_config_loads(config_path: Path) -> None:
     cfg = load_config(config_path)
     assert cfg.privacy_mode is True
+    assert cfg.recording.enabled is False
+    assert cfg.recording.mode == "off"
+    assert cfg.recording.compression.audio is False
     assert cfg.detector.backend == "mock"
     assert len(cfg.stations) == 3
     assert cfg.stations[2].zone_type == "danger_zone"

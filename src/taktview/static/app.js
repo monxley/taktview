@@ -326,6 +326,10 @@ async function refreshLive() {
     $("health-label").textContent = health.ok ? "ok" : "degraded";
     $("privacy-label").textContent = health.privacy_mode ? "on" : "off";
     $("detector-label").textContent = health.detector;
+    const recording = health.recording || {};
+    const banner = recording.banner || "Recording OFF — no video stored";
+    $("privacy-banner").textContent = banner;
+    $("privacy-banner").dataset.state = recording.enabled ? "on" : "off";
     const [stations, events, timeline, objects, counts] = await Promise.all([
       fetchJson("/api/stations"),
       fetchJson("/api/events?limit=40"),
@@ -731,8 +735,9 @@ function setWizardStep(step) {
   $("wizard-step-1").hidden = step !== 1;
   $("wizard-step-2").hidden = step !== 2;
   $("wizard-step-3").hidden = step !== 3;
-  $("wizard-next").hidden = step === 3;
-  $("wizard-start").hidden = step !== 3;
+  $("wizard-step-4").hidden = step !== 4;
+  $("wizard-next").hidden = step === 4;
+  $("wizard-start").hidden = step !== 4;
   if (step === 2) drawWizardCanvas();
 }
 
@@ -741,7 +746,7 @@ $("btn-wizard").addEventListener("click", () => {
   showWizard(true);
 });
 $("wizard-back").addEventListener("click", () => setWizardStep(Math.max(1, wizard.step - 1)));
-$("wizard-next").addEventListener("click", () => setWizardStep(Math.min(3, wizard.step + 1)));
+$("wizard-next").addEventListener("click", () => setWizardStep(Math.min(4, wizard.step + 1)));
 $("btn-demo-desks").addEventListener("click", () => {
   wizard.stations = demoWizardStations();
   $("wizard-status").textContent = "Demo desks and danger aisle will be used.";
@@ -791,14 +796,237 @@ $("wizard-start").addEventListener("click", async () => {
         stations: wizard.stations || [],
       }),
     });
+    if ($("wizard-record").checked) {
+      const current = await fetchJson("/api/recordings/settings");
+      const recording = current.recording;
+      recording.enabled = true;
+      recording.mode = $("wizard-record-mode").value || "event";
+      await fetchJson("/api/recordings/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recording }),
+      });
+    }
     showWizard(false);
     await loadConfig();
     await refreshLive();
+    await loadRecordings();
   } catch (err) {
     $("wizard-status").textContent = String(err);
   }
 });
-$("btn-skip-objects").addEventListener("click", () => $("wizard-start").click());
+$("btn-skip-objects").addEventListener("click", () => setWizardStep(4));
+
+function showTab(name) {
+  $("dashboard-main").hidden = name !== "dashboard";
+  $("recordings-main").hidden = name !== "recordings";
+  $("tab-dashboard").classList.toggle("active", name === "dashboard");
+  $("tab-recordings").classList.toggle("active", name === "recordings");
+  if (name === "recordings") loadRecordings().catch((err) => {
+    $("recording-status").textContent = String(err);
+  });
+}
+
+function fillRecordingForm(payload) {
+  const rec = payload.recording || {};
+  const compression = rec.compression || {};
+  const retention = rec.retention || {};
+  const encryption = rec.encryption || {};
+  $("rec-enabled").checked = Boolean(rec.enabled);
+  $("rec-mode").value = rec.mode || "off";
+  $("rec-pre").value = rec.pre_event_seconds ?? 10;
+  $("rec-post").value = rec.post_event_seconds ?? 20;
+  $("rec-segment").value = rec.segment_seconds ?? 60;
+  $("rec-compress").checked = compression.enabled !== false;
+  $("rec-codec").value = compression.codec || "h264";
+  $("rec-preset").value = compression.preset || "veryfast";
+  $("rec-crf").value = compression.crf ?? 28;
+  $("rec-fps").value = compression.max_fps ?? "";
+  $("rec-scale").value = compression.scale || "";
+  $("rec-audio").checked = Boolean(compression.audio);
+  $("rec-age").value = retention.max_age_hours ?? 168;
+  $("rec-disk").value = retention.max_disk_mb ?? 10240;
+  $("rec-encrypt").checked = Boolean(encryption.enabled);
+  const stationSelect = $("rec-station");
+  const filterSelect = $("rec-filter-station");
+  const currentStation = stationSelect.value;
+  stationSelect.innerHTML = "";
+  filterSelect.innerHTML = '<option value="">all</option>';
+  for (const station of payload.stations || []) {
+    const option = document.createElement("option");
+    option.value = station.id;
+    option.textContent = station.name;
+    stationSelect.appendChild(option);
+    const filter = document.createElement("option");
+    filter.value = station.id;
+    filter.textContent = station.name;
+    filterSelect.appendChild(filter);
+  }
+  if (currentStation) stationSelect.value = currentStation;
+  $("recording-banner").textContent = payload.banner || "Recording OFF — no video stored";
+  $("recording-banner").dataset.state = payload.enabled ? "on" : "off";
+  $("privacy-banner").textContent = payload.banner || "Recording OFF — no video stored";
+  $("privacy-banner").dataset.state = payload.enabled ? "on" : "off";
+  $("recording-ffmpeg-status").textContent = payload.ffmpeg_available
+    ? (payload.error || "")
+    : "ffmpeg is not installed; clips cannot be encoded.";
+  const warn = $("recording-key-warning");
+  if (payload.key_warning) {
+    warn.hidden = false;
+    warn.textContent = payload.key_warning;
+  } else {
+    warn.hidden = true;
+  }
+  const used = payload.disk_bytes || 0;
+  const quota = Math.max(1, (payload.max_disk_mb || 10240) * 1024 * 1024);
+  $("disk-bar-fill").style.width = `${Math.min(100, (used / quota) * 100)}%`;
+  $("disk-bar-label").textContent = `${payload.disk_human || "0 B"} used of ${payload.max_disk_mb || 10240} MB · ${payload.count || 0} clips`;
+}
+
+function collectRecordingPayload(current) {
+  const recording = { ...(current.recording || {}) };
+  recording.enabled = $("rec-enabled").checked;
+  recording.mode = $("rec-mode").value;
+  recording.pre_event_seconds = Number($("rec-pre").value);
+  recording.post_event_seconds = Number($("rec-post").value);
+  recording.segment_seconds = Number($("rec-segment").value);
+  recording.compression = {
+    ...(recording.compression || {}),
+    enabled: $("rec-compress").checked,
+    codec: $("rec-codec").value,
+    preset: $("rec-preset").value,
+    crf: Number($("rec-crf").value),
+    max_fps: $("rec-fps").value ? Number($("rec-fps").value) : null,
+    scale: $("rec-scale").value,
+    audio: $("rec-audio").checked,
+  };
+  recording.retention = {
+    ...(recording.retention || {}),
+    max_age_hours: Number($("rec-age").value),
+    max_disk_mb: Number($("rec-disk").value),
+  };
+  recording.encryption = {
+    ...(recording.encryption || {}),
+    enabled: $("rec-encrypt").checked,
+    algorithm: "aes-256-gcm",
+  };
+  const stations = {};
+  const stationId = $("rec-station").value;
+  const stationMode = $("rec-station-mode").value;
+  if (stationId && stationMode) {
+    stations[stationId] = {
+      enabled: stationMode !== "off",
+      mode: stationMode,
+    };
+  }
+  return { recording, stations };
+}
+
+function renderRecordingRows(items) {
+  const body = $("recording-rows");
+  body.innerHTML = "";
+  if (!items.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 6;
+    cell.textContent = "No clips stored.";
+    row.appendChild(cell);
+    body.appendChild(row);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("tr");
+    const flags = [];
+    if (item.compressed) flags.push("compressed");
+    if (item.encrypted) flags.push("encrypted");
+    row.innerHTML = `
+      <td></td><td></td><td></td><td></td><td></td><td class="row-actions"></td>
+    `;
+    const cells = row.querySelectorAll("td");
+    cells[0].textContent = item.station_id;
+    cells[1].textContent = item.mode;
+    cells[2].textContent = item.start_local;
+    cells[2].title = item.start_utc;
+    cells[3].textContent = item.size_human;
+    cells[4].textContent = flags.join(" · ") || "plain";
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "btn";
+    play.textContent = "Play";
+    play.addEventListener("click", () => openPreview(item));
+    const download = document.createElement("button");
+    download.type = "button";
+    download.className = "btn";
+    download.textContent = "Download";
+    download.addEventListener("click", () => downloadClip(item));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn danger";
+    del.textContent = "Delete";
+    del.addEventListener("click", () => deleteClip(item.id));
+    cells[5].appendChild(play);
+    cells[5].appendChild(download);
+    cells[5].appendChild(del);
+    body.appendChild(row);
+  }
+}
+
+async function loadRecordings() {
+  const settings = await fetchJson("/api/recordings/settings");
+  fillRecordingForm(settings);
+  const params = new URLSearchParams();
+  if ($("rec-filter-station").value) params.set("station", $("rec-filter-station").value);
+  if ($("rec-filter-mode").value) params.set("mode", $("rec-filter-mode").value);
+  const list = await fetchJson(`/api/recordings?${params.toString()}`);
+  renderRecordingRows(list.items || []);
+}
+
+async function openPreview(item) {
+  $("preview-title").textContent = `${item.station_id} · ${item.start_local}`;
+  $("preview-video").src = `/api/recordings/${item.id}/stream`;
+  $("preview-overlay").hidden = false;
+}
+
+async function downloadClip(item) {
+  const link = document.createElement("a");
+  link.href = `/api/recordings/${item.id}/download`;
+  link.download = `${item.station_id}-${item.id}.mp4`;
+  link.click();
+}
+
+async function deleteClip(id) {
+  await fetchJson(`/api/recordings/${id}`, { method: "DELETE" });
+  await loadRecordings();
+}
+
+$("tab-dashboard").addEventListener("click", () => showTab("dashboard"));
+$("tab-recordings").addEventListener("click", () => showTab("recordings"));
+$("btn-refresh-recordings").addEventListener("click", () => {
+  loadRecordings().catch((err) => {
+    $("recording-status").textContent = String(err);
+  });
+});
+$("rec-filter-station").addEventListener("change", () => loadRecordings());
+$("rec-filter-mode").addEventListener("change", () => loadRecordings());
+$("recording-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const current = await fetchJson("/api/recordings/settings");
+    await fetchJson("/api/recordings/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(collectRecordingPayload(current)),
+    });
+    $("recording-status").textContent = "Recording settings saved.";
+    await loadRecordings();
+  } catch (err) {
+    $("recording-status").textContent = String(err);
+  }
+});
+$("btn-close-preview").addEventListener("click", () => {
+  $("preview-overlay").hidden = true;
+  $("preview-video").removeAttribute("src");
+});
 
 fetchJson("/api/auth/status")
   .then((status) => {

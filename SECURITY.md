@@ -6,10 +6,11 @@ Taktview is a local-first shopfloor monitor. It is built to measure workstation 
 
 - `privacy_mode: true` is required. The process refuses to start with `privacy_mode: false`.
 - No face recognition, no face embeddings, no biometric templates.
-- Raw frames stay in RAM for inference and for on-demand zone-setup snapshots. They are not written to disk.
-- SQLite stores anonymized zone events only: `timestamp`, `camera_id`, `station_id`, `state`, `duration_s`, `metadata_json`.
+- Raw frames stay in RAM for inference and for on-demand zone-setup snapshots. They are not written to disk unless optional recording is explicitly enabled.
+- SQLite stores anonymized zone events only: `timestamp`, `camera_id`, `station_id`, `state`, `duration_s`, `metadata_json`. Recording metadata is a separate index of clip files.
 - Snapshot HTTP responses are served from RAM with `Cache-Control: no-store`.
-- Tests assert that a demo pipeline run leaves no image or video files in the data directory.
+- Tests assert that a demo pipeline run leaves no image or video files in the data directory while recording stays off.
+- Recording defaults to off. Enabling it is an operator action, is shown in the UI, and is written to the recording audit log.
 
 These guarantees are enforced in application code. They are not a substitute for host hardening, disk encryption, or camera VLAN isolation.
 
@@ -41,7 +42,9 @@ Telegram tokens and webhook URLs are read from environment variables named in co
 
 - Login is required. Put Taktview behind HTTPS (Caddy or Nginx) when it is reachable beyond localhost.
 - `/docs`, `/redoc`, and `/openapi.json` stay disabled unless `TAKTVIEW_ENABLE_DOCS=1`.
-- Object reference photos are stored in the catalog directory. They must be pictures of the item, not people. Camera frames are still never saved.
+- Object reference photos are stored in the catalog directory. They must be pictures of the item, not people. Camera frames are still never saved unless recording is enabled.
+- Recording encryption keys must be backed up. Losing `data/recording-key.bin` or `TAKTVIEW_RECORDING_KEY` makes encrypted clips unreadable.
+- Distro `ffmpeg` may include GPL encoders such as `libx264`. Those binaries are system-provided; Taktview does not bundle them.
 - `motion` backend cannot see phones.
 - `mock` backend follows a script; it is for demo and CI, not production analytics.
 - ONNX accuracy depends on the exported model, camera angle, lighting, and zone drawing. Taktview does not claim a certified safety integrity level.

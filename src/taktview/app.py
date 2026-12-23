@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -34,6 +40,8 @@ from taktview.auth import (
 from taktview.catalog import CatalogError
 from taktview.config import (
     AppConfig,
+    RecordingConfig,
+    RecordingOverride,
     StationConfig,
     default_config_path,
     load_config,
@@ -43,6 +51,10 @@ from taktview.config import (
 from taktview.metrics import Metrics
 from taktview.pipeline import Pipeline
 from taktview.privacy import ensure_privacy_mode
+from taktview.recording.crypto import RecordingCryptoError
+from taktview.recording.paths import RecordingPathError, parse_recording_id
+from taktview.recording.service import RecordingService
+from taktview.recording.store import RecordingStore
 from taktview.secrets import CameraSecrets, compose_source, strip_source_credentials
 from taktview.security import (
     CSRF_COOKIE,
@@ -126,6 +138,12 @@ class StationsUpdate(BaseModel):
     stations: list[StationPayload] = Field(default_factory=list)
 
 
+class RecordingSettingsUpdate(BaseModel):
+    recording: RecordingConfig
+    cameras: dict[str, RecordingOverride | None] = Field(default_factory=dict)
+    stations: dict[str, RecordingOverride | None] = Field(default_factory=dict)
+
+
 def create_app(
     config: AppConfig | None = None,
     config_path: str | Path | None = None,
@@ -145,14 +163,19 @@ def create_app(
         secrets = CameraSecrets(data_dir / "camera-secrets.json")
         metrics = Metrics()
         alerts = AlertDispatcher(app_config.alerts, clock=time.monotonic)
+        recording_store = RecordingStore(app_config.database_path)
+        recording = RecordingService(app_config, recording_store, metrics, autostart=autostart)
         runtime = pipeline or Pipeline(
             app_config,
             store,
             metrics,
             alerts,
             config_path=str(resolved_path),
+            recording=recording,
             autostart=autostart,
         )
+        if runtime.recording is None:
+            runtime.recording = recording
         runtime.secrets = secrets
         runtime.apply_camera_secrets()
         app.state.config = app_config
@@ -164,17 +187,20 @@ def create_app(
         app.state.metrics = metrics
         app.state.alerts = alerts
         app.state.pipeline = runtime
+        app.state.recording = recording
+        app.state.recording_store = recording_store
         try:
             yield
         finally:
             runtime.stop()
+            recording_store.close()
             store.close()
             accounts.close()
 
     enable_docs = docs_enabled()
     app = FastAPI(
         title="Taktview",
-        version="0.1.0",
+        version="0.3.0",
         lifespan=lifespan,
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,
@@ -421,7 +447,14 @@ def create_app(
         for station in new_stations:
             if station.camera_id != payload.camera_id:
                 raise HTTPException(status_code=422, detail="station camera_id mismatch")
-        merged = kept + new_stations
+        previous = {station.id: station for station in cfg.stations}
+        merged_stations = []
+        for station in new_stations:
+            prior = previous.get(station.id)
+            if prior is not None and station.recording is None:
+                station = station.model_copy(update={"recording": prior.recording})
+            merged_stations.append(station)
+        merged = kept + merged_stations
         try:
             updated = cfg.model_copy(update={"stations": merged})
             AppConfig.model_validate(updated.model_dump())
@@ -433,6 +466,139 @@ def create_app(
         save_config(updated, path)
         request.app.state.config = updated
         return {"ok": True, "stations": [s.model_dump(mode="json") for s in merged]}
+
+    def _recording(request: Request) -> RecordingService:
+        service: RecordingService = request.app.state.recording
+        return service
+
+    def _actor(request: Request) -> str:
+        username = getattr(request.state, "username", None)
+        return str(username) if username else "token"
+
+    def _recording_id(raw: str) -> int:
+        try:
+            return parse_recording_id(raw)
+        except RecordingPathError as exc:
+            raise HTTPException(status_code=404, detail="recording not found") from exc
+
+    @app.get("/api/settings")
+    def get_settings(request: Request) -> dict[str, Any]:
+        return _recording(request).settings_payload()
+
+    @app.get("/api/recordings/settings")
+    def get_recording_settings(request: Request) -> dict[str, Any]:
+        return _recording(request).settings_payload()
+
+    @app.put("/api/recordings/settings")
+    def put_recording_settings(
+        payload: RecordingSettingsUpdate, request: Request
+    ) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        cfg: AppConfig = runtime.config
+        cameras = []
+        for camera in cfg.cameras:
+            override = payload.cameras.get(camera.id, camera.recording)
+            cameras.append(camera.model_copy(update={"recording": override}))
+        stations = []
+        for station in cfg.stations:
+            override = payload.stations.get(station.id, station.recording)
+            stations.append(station.model_copy(update={"recording": override}))
+        try:
+            updated = cfg.model_copy(
+                update={
+                    "recording": payload.recording,
+                    "cameras": cameras,
+                    "stations": stations,
+                }
+            )
+            AppConfig.model_validate(updated.model_dump())
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=_validation_detail(exc)) from exc
+        runtime.apply_config(updated)
+        path: Path = request.app.state.config_path
+        save_config(updated, path)
+        request.app.state.config = updated
+        service = _recording(request)
+        service.apply_config(updated)
+        service.store.audit(
+            "config-change",
+            actor=_actor(request),
+            detail=(
+                f"enabled={updated.recording.enabled} mode={updated.recording.mode} "
+                f"encrypted={updated.recording.encryption.enabled}"
+            ),
+        )
+        return service.settings_payload()
+
+    @app.put("/api/settings")
+    def put_settings(payload: RecordingSettingsUpdate, request: Request) -> dict[str, Any]:
+        return put_recording_settings(payload, request)
+
+    @app.get("/api/recordings")
+    def list_recordings(
+        request: Request,
+        station: str | None = None,
+        mode: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        if mode is not None and mode not in {"off", "event", "continuous"}:
+            raise HTTPException(status_code=422, detail="invalid recording mode")
+        return _recording(request).list_recordings(
+            station_id=station,
+            mode=mode,
+            date_from=date_from,
+            date_to=date_to,
+            page=page,
+            page_size=page_size,
+        )
+
+    def _stream_recording(recording_id: str, request: Request, download: bool) -> Response:
+        service = _recording(request)
+        rec_id = _recording_id(recording_id)
+        try:
+            row, chunks = service.iter_plaintext(rec_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="recording not found") from exc
+        except (RecordingPathError, RecordingCryptoError) as exc:
+            raise HTTPException(status_code=404, detail="recording not found") from exc
+        filename = Path(str(row["filename"])).name.replace(".tktv.enc", ".mp4")
+        service.store.audit(
+            "download" if download else "stream",
+            actor=_actor(request),
+            recording_id=rec_id,
+            detail=filename,
+        )
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        }
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        else:
+            headers["Content-Disposition"] = f'inline; filename="{filename}"'
+        return StreamingResponse(chunks, media_type="video/mp4", headers=headers)
+
+    @app.get("/api/recordings/{recording_id}/stream")
+    def stream_recording(recording_id: str, request: Request) -> Response:
+        return _stream_recording(recording_id, request, download=False)
+
+    @app.get("/api/recordings/{recording_id}/download")
+    def download_recording(recording_id: str, request: Request) -> Response:
+        return _stream_recording(recording_id, request, download=True)
+
+    @app.delete("/api/recordings/{recording_id}")
+    def delete_recording(recording_id: str, request: Request) -> dict[str, Any]:
+        rec_id = _recording_id(recording_id)
+        try:
+            deleted = _recording(request).delete(rec_id, actor=_actor(request))
+        except RecordingPathError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="recording not found")
+        return {"ok": True}
 
     @app.get("/api/objects")
     def list_objects(request: Request) -> dict[str, Any]:
