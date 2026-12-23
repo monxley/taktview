@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -23,6 +25,8 @@ from taktview.matcher import ObjectMatcher, build_matcher
 from taktview.metrics import Metrics
 from taktview.models import CameraHealth, Detection, StationObservation, StationStatus
 from taktview.privacy import ensure_privacy_mode, scan_persisted_frames
+from taktview.recording.paths import resolve_storage_dir
+from taktview.recording.service import RecordingService
 from taktview.secrets import CameraSecrets
 from taktview.state_machine import StationStateMachine
 from taktview.storage import EventStore, make_event
@@ -43,6 +47,7 @@ class Pipeline:
         clock: Callable[[], float] | None = None,
         opener: OpenCapture | None = None,
         detector: Detector | None = None,
+        recording: RecordingService | None = None,
         autostart: bool = True,
     ) -> None:
         ensure_privacy_mode(config.privacy_mode)
@@ -65,6 +70,7 @@ class Pipeline:
         self.detector_error: str | None = None
         self.matcher_error: str | None = None
         self.secrets: CameraSecrets | None = None
+        self.recording = recording
         self.catalog = ObjectCatalog(
             config.object_counter.catalog_dir,
             max_references=config.object_counter.max_references,
@@ -142,6 +148,8 @@ class Pipeline:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
         self.flush_open_states()
+        if self.recording is not None:
+            self.recording.stop()
         for capture in self.captures.values():
             capture.close()
 
@@ -159,6 +167,8 @@ class Pipeline:
             self.metrics.sync_capture_counters(camera.id, capture.errors, capture.reconnects)
             if frame is None:
                 continue
+            if self.recording is not None:
+                self.recording.ingest_frame(camera.id, frame, now)
             t0 = time.perf_counter()
             detections = self.detector.detect(frame, elapsed)
             self.metrics.observe_inference(time.perf_counter() - t0)
@@ -304,6 +314,8 @@ class Pipeline:
             self.matcher_error = str(exc)
         self.replace_stations(config.stations)
         self.apply_camera_secrets()
+        if self.recording is not None:
+            self.recording.apply_config(config)
 
     def replace_stations(self, stations: list[StationConfig]) -> None:
         now = self._clock()
@@ -375,6 +387,11 @@ class Pipeline:
             "detector_error": self.detector_error,
             "cameras": [c.__dict__ for c in cameras],
             "uptime_s": round(time.time() - self.started_at, 1),
+            "recording": (
+                self.recording.status_payload()
+                if self.recording is not None
+                else {"enabled": False, "banner": "Recording OFF — no video stored"}
+            ),
         }
 
     def _run(self) -> None:
@@ -433,6 +450,8 @@ class Pipeline:
             )
         )
         self.metrics.add_state_duration(station.id, transition.previous, transition.duration_s)
+        if self.recording is not None:
+            self.recording.notify_event(station.camera_id, station.id, now=now)
         self.alerts.maybe_alert(
             station.id,
             station.name,
@@ -464,6 +483,8 @@ class Pipeline:
             )
         )
         self.metrics.add_danger_intrusion(station.id)
+        if self.recording is not None:
+            self.recording.notify_event(station.camera_id, station.id, now=now)
         self.alerts.maybe_alert(
             station.id,
             station.name,
@@ -495,13 +516,14 @@ class Pipeline:
 
     def _assert_privacy(self) -> None:
         ensure_privacy_mode(self.config.privacy_mode)
-        from pathlib import Path
-
         data_root = Path(self.config.database_path).parent
         catalog_root = Path(self.config.object_counter.catalog_dir).resolve()
+        ignore = [catalog_root]
+        with contextlib.suppress(Exception):
+            ignore.append(resolve_storage_dir(self.config.recording.storage_dir, data_root))
         leaked = [
             path
-            for path in scan_persisted_frames(data_root)
+            for path in scan_persisted_frames(data_root, ignore_roots=ignore)
             if catalog_root not in path.resolve().parents and path.resolve() != catalog_root
         ]
         if leaked:

@@ -69,6 +69,33 @@ class Metrics:
             ["station_id"],
             registry=self.registry,
         )
+        self.recording_active = Gauge(
+            "taktview_recording_active",
+            "1 if optional recording is currently enabled",
+            registry=self.registry,
+        )
+        self.recordings_bytes = Counter(
+            "taktview_recordings_bytes_total",
+            "Bytes written by finalized recording clips",
+            registry=self.registry,
+        )
+        self.recordings_count = Gauge(
+            "taktview_recordings_count",
+            "Recorded clips currently retained",
+            registry=self.registry,
+        )
+        self.recordings_pruned = Counter(
+            "taktview_recordings_pruned_total",
+            "Recording clips removed by retention",
+            registry=self.registry,
+        )
+        self.recording_errors = Counter(
+            "taktview_recording_errors_total",
+            "Recording encode, encrypt, or retention errors",
+            registry=self.registry,
+        )
+        self.recording_active.set(0)
+        self.recordings_count.set(0)
         self._seen_errors: dict[str, int] = {}
         self._seen_reconnects: dict[str, int] = {}
 
@@ -119,6 +146,23 @@ class Metrics:
         if takt_s is None:
             return
         self.takt_seconds.labels(station_id=station_id).set(takt_s)
+
+    def set_recording_active(self, active: bool) -> None:
+        self.recording_active.set(1.0 if active else 0.0)
+
+    def add_recording_bytes(self, size_bytes: int) -> None:
+        if size_bytes > 0:
+            self.recordings_bytes.inc(size_bytes)
+
+    def set_recordings_count(self, count: int) -> None:
+        self.recordings_count.set(max(0, count))
+
+    def add_recordings_pruned(self, count: int) -> None:
+        if count > 0:
+            self.recordings_pruned.inc(count)
+
+    def add_recording_error(self) -> None:
+        self.recording_errors.inc()
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

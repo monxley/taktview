@@ -6,6 +6,30 @@ setup_complete: true
 database_path: data/taktview.db
 config_writable: true
 
+# Optional recording stays OFF. Video is not stored unless an operator enables it.
+recording:
+  enabled: false
+  mode: "off"
+  pre_event_seconds: 10
+  post_event_seconds: 20
+  segment_seconds: 60
+  storage_dir: data/recordings
+  compression:
+    enabled: true
+    codec: h264
+    preset: veryfast
+    crf: 28
+    max_fps: null
+    scale: ""
+    audio: false
+  retention:
+    max_age_hours: 168
+    max_disk_mb: 10240
+    cleanup_interval_seconds: 60
+  encryption:
+    enabled: false
+    algorithm: aes-256-gcm
+
 # Optional login bootstrap for automated deploys. Leave unset for a unique
 # first-boot password written to data/initial-admin.txt.
 # TAKTVIEW_ADMIN_USER=AdminTakt

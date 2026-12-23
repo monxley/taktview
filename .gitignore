@@ -15,6 +15,8 @@ htmlcov/
 
 # Runtime data (never commit video, snapshots, or local DBs)
 data/
+*.tktv.enc
+recording-key.bin
 *.db
 *.db-journal
 config.yaml

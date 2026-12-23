@@ -36,6 +36,11 @@
     <button type="button" class="btn" id="btn-logout">Log out</button>
   </header>
 
+  <nav class="tabbar" aria-label="Dashboard sections">
+    <button type="button" class="btn tab active" data-tab="dashboard" id="tab-dashboard">Dashboard</button>
+    <button type="button" class="btn tab" data-tab="recordings" id="tab-recordings">Recordings</button>
+  </nav>
+
   <section class="auth-bar" id="auth-bar" hidden>
     <label>
       API token
@@ -45,7 +50,9 @@
     <p class="hint" id="auth-status" role="status"></p>
   </section>
 
-  <main>
+  <p class="privacy-banner" id="privacy-banner" role="status">Recording OFF — no video stored</p>
+
+  <main id="dashboard-main">
     <section class="summary" aria-labelledby="summary-heading">
       <h2 id="summary-heading">Shift summary</h2>
       <ul class="kpi-row" id="kpi-row">
@@ -83,7 +90,7 @@
         <h2 id="object-heading">Object counter and reference catalog</h2>
         <button type="button" class="btn" id="btn-count-csv">Download count CSV</button>
       </div>
-      <p class="hint">Upload photos of the box or kit only. Camera video is never saved.</p>
+      <p class="hint">Upload photos of the box or kit only. Camera video is not saved unless recording is enabled.</p>
       <form id="object-form" class="object-form">
         <label>Object name <input id="object-name" type="text" autocomplete="off"></label>
         <label>Stations <input id="object-stations" type="text" value="station-a,station-b"></label>
@@ -145,6 +152,121 @@
     </section>
   </main>
 
+  <main id="recordings-main" hidden>
+    <section class="recordings-pane" aria-labelledby="recordings-heading">
+      <div class="pane-head">
+        <h2 id="recordings-heading">Recordings</h2>
+        <p class="hint" id="recording-ffmpeg-status"></p>
+      </div>
+      <p class="privacy-banner" id="recording-banner" role="status">Recording OFF — no video stored</p>
+      <p class="hint" id="recording-key-warning" hidden></p>
+      <div class="disk-bar" aria-label="Recording disk usage">
+        <div class="disk-bar-fill" id="disk-bar-fill"></div>
+      </div>
+      <p class="hint" id="disk-bar-label">0 B used</p>
+
+      <form id="recording-form" class="recording-form">
+        <label class="check"><input id="rec-enabled" type="checkbox"> Enable recording</label>
+        <label>Mode
+          <select id="rec-mode">
+            <option value="off">off</option>
+            <option value="event">event</option>
+            <option value="continuous">continuous</option>
+          </select>
+        </label>
+        <label>Pre-event seconds <input id="rec-pre" type="number" min="0" max="120" step="1"></label>
+        <label>Post-event seconds <input id="rec-post" type="number" min="1" max="300" step="1"></label>
+        <label>Segment seconds <input id="rec-segment" type="number" min="5" max="600" step="1"></label>
+        <label class="check"><input id="rec-compress" type="checkbox" checked> Compression</label>
+        <label>Codec
+          <select id="rec-codec">
+            <option value="h264">h264</option>
+            <option value="h265">h265</option>
+            <option value="mjpeg">mjpeg</option>
+            <option value="copy">copy</option>
+          </select>
+        </label>
+        <label>Preset
+          <select id="rec-preset">
+            <option value="ultrafast">ultrafast</option>
+            <option value="veryfast">veryfast</option>
+            <option value="fast">fast</option>
+            <option value="medium">medium</option>
+          </select>
+        </label>
+        <label>CRF <input id="rec-crf" type="number" min="18" max="40" step="1"></label>
+        <label>Max FPS <input id="rec-fps" type="number" min="1" max="60" step="1" placeholder="camera rate"></label>
+        <label>Scale
+          <select id="rec-scale">
+            <option value="">source</option>
+            <option value="640x360">640x360</option>
+            <option value="1280x720">1280x720</option>
+            <option value="1920x1080">1920x1080</option>
+          </select>
+        </label>
+        <label class="check"><input id="rec-audio" type="checkbox"> Record audio (off by default)</label>
+        <label>Retention hours <input id="rec-age" type="number" min="1" max="8760" step="1"></label>
+        <label>Max disk MB <input id="rec-disk" type="number" min="16" step="1"></label>
+        <label class="check"><input id="rec-encrypt" type="checkbox"> Encrypt at rest (AES-256-GCM)</label>
+        <label>Station override
+          <select id="rec-station"></select>
+        </label>
+        <label>Station mode
+          <select id="rec-station-mode">
+            <option value="">use global</option>
+            <option value="off">off</option>
+            <option value="event">event</option>
+            <option value="continuous">continuous</option>
+          </select>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn primary">Save recording settings</button>
+        </div>
+      </form>
+      <p class="status-line" id="recording-status" role="status"></p>
+
+      <div class="pane-head">
+        <h2>Clips</h2>
+        <div class="filter-row">
+          <label>Station <select id="rec-filter-station"><option value="">all</option></select></label>
+          <label>Mode
+            <select id="rec-filter-mode">
+              <option value="">all</option>
+              <option value="event">event</option>
+              <option value="continuous">continuous</option>
+            </select>
+          </label>
+          <button type="button" class="btn" id="btn-refresh-recordings">Refresh</button>
+        </div>
+      </div>
+      <div class="recording-table-wrap">
+        <table class="recording-table" id="recording-table">
+          <thead>
+            <tr>
+              <th>Station</th>
+              <th>Mode</th>
+              <th>Started</th>
+              <th>Size</th>
+              <th>Flags</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="recording-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div class="preview-overlay" id="preview-overlay" hidden>
+    <div class="preview-card">
+      <div class="pane-head">
+        <h2 id="preview-title">Clip preview</h2>
+        <button type="button" class="btn" id="btn-close-preview">Close</button>
+      </div>
+      <video id="preview-video" controls playsinline></video>
+    </div>
+  </div>
+
   <div class="wizard-overlay" id="wizard" hidden>
     <div class="wizard-card">
       <h2 id="wizard-title">Setup</h2>
@@ -173,6 +295,16 @@
         <label>Object photos <input id="wizard-files" type="file" accept="image/jpeg,image/png" multiple></label>
         <button type="button" class="btn" id="btn-skip-objects">Skip for now</button>
       </div>
+      <div id="wizard-step-4" hidden>
+        <p class="hint">Recording stays off unless you turn it on. The default is no video stored.</p>
+        <label class="check"><input id="wizard-record" type="checkbox"> Enable optional recording after setup</label>
+        <label>Mode
+          <select id="wizard-record-mode">
+            <option value="event">event</option>
+            <option value="continuous">continuous</option>
+          </select>
+        </label>
+      </div>
       <p class="status-line" id="wizard-status" role="status"></p>
       <div class="wizard-actions">
         <button type="button" class="btn" id="wizard-back">Back</button>
@@ -183,7 +315,7 @@
   </div>
 
   <footer>
-    <p>Local-first monitor. No face recognition. Frames are discarded after inference.</p>
+    <p>Local-first monitor. No face recognition. Recording stays off by default; frames are discarded after inference.</p>
   </footer>
   <script src="/static/app.js"></script>
 </body>

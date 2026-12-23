@@ -2,7 +2,7 @@
 
 **So simple even a 5-year-old can set it up.**
 
-Taktview watches workstations for occupancy, idle time, completed kits, takt time, and danger-zone entry. It stays on your machine. Camera video is not saved.
+Taktview watches workstations for occupancy, idle time, completed kits, takt time, and danger-zone entry. It stays on your machine. Camera video is not saved unless you explicitly enable optional recording.
 
 ![Taktview Demo](docs/taktview-demo.gif)
 
@@ -45,6 +45,19 @@ If Docker is missing, `./install.sh --local` uses a Python environment instead.
 - No face recognition and no biometric storage.
 - `privacy_mode: true` by default. Raw frames stay in RAM for inference and on-demand zone snapshots.
 - Persisted records are anonymized zone events and object counts.
+- Optional recording is **off by default** (`recording.enabled: false`, `recording.mode: off`). The dashboard shows `Recording OFF — no video stored` until an operator turns it on.
+
+## Optional recording
+
+Recording is opt-in. Leave it off unless a site needs retained clips.
+
+- Modes: `off`, `event` (pre/post buffer around zone events), `continuous` (segmented clips).
+- Compression can be toggled. Codecs are allow-listed: `h264`, `h265`, `mjpeg`, `copy`. Taktview shells out to the system `ffmpeg` with a fixed argument list.
+- **License note:** Taktview itself stays Apache-2.0. `libx264` / `libx265` are GPL and are **not** bundled. Use whatever encoder your installed `ffmpeg` provides (`libopenh264`, `mjpeg`, `libvpx-vp9`, or a distro `ffmpeg` that already includes x264). If `h264` is missing, Taktview falls back to `mjpeg` when that encoder exists.
+- Audio stays off unless you explicitly enable it. Shopfloor audio is never captured silently.
+- Retention deletes oldest clips first when `max_age_hours` or `max_disk_mb` is exceeded.
+- Optional AES-256-GCM encryption writes `.tktv.enc` files. The 32-byte key comes from `TAKTVIEW_RECORDING_KEY` (base64 or hex) or `data/recording-key.bin` (mode `0600`). The key is never stored in `config.yaml`. **Back up the key securely** — encrypted clips cannot be recovered without it.
+- Playback and download decrypt in memory for the authenticated session. Paths are confined to `data/`.
 
 ## Security
 
@@ -75,6 +88,7 @@ Plant-specific defects, custom PPE classes, and machine stack-light states still
 - Object counter from reference photos of a box or kit
 - Zone editor on a RAM snapshot
 - CSV export and Prometheus metrics
+- Optional recordings tab with privacy banner, retention, and clip list
 
 ## Screenshots
 
@@ -85,6 +99,10 @@ Plant-specific defects, custom PPE classes, and machine stack-light states still
 | Object counter | Mobile dashboard |
 | --- | --- |
 | ![Object counter](docs/screenshots/object-counter.png) | ![Dashboard mobile](docs/screenshots/dashboard-mobile.png) |
+
+| Recordings off | Recordings on |
+| --- | --- |
+| ![Recordings off](docs/screenshots/recordings-off.png) | ![Recordings on](docs/screenshots/recordings-on.png) |
 
 ## Open-Core
 
