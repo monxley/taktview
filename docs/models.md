@@ -37,7 +37,33 @@ detector:
   phone_class_ids: [67]
 ```
 
-If the weights file is missing, Taktview logs a clear error and falls back to the mock detector so the dashboard stays up. SHA-256 is checked when `onnx_sha256` is non-empty.
+If the weights file is missing, Taktview logs a clear error and falls back to the mock detector so the dashboard stays up.
+
+## License and integrity guard
+
+Before ONNX Runtime opens any detector or encoder, Taktview requires a sidecar manifest next to the weights file:
+
+```json
+{
+  "name": "rfdetr-nano",
+  "license": "Apache-2.0",
+  "sha256": "<hex digest>",
+  "family": "rfdetr",
+  "variant": "nano"
+}
+```
+
+Accepted sidecar names include `detector.onnx.manifest.json` and `detector.manifest.yaml`. You can also set `detector.onnx_manifest` or `object_counter.onnx_manifest`.
+
+The loader refuses the model when:
+
+- the manifest is missing
+- the license is AGPL, GPL, PML-1.0, or otherwise not on the Apache-2.0 / MIT / BSD allow-list
+- the family or name is Ultralytics / YOLO
+- the RF-DETR variant is Atto, Femto, Pico, XL, or 2XL
+- the SHA-256 does not match the file
+
+This check is fail-closed. A missing or mismatched checksum does not load the graph.
 
 ## Runtime providers
 
@@ -67,7 +93,8 @@ Follow the upstream RF-DETR export docs for the version you install. A typical f
 2. Export an ONNX graph with a fixed input size (for example 1x3x640x640).
 3. Copy the file to `models/detector.onnx`.
 4. Compute a checksum: `sha256sum models/detector.onnx`.
-5. Set `backend`, `preset`, `variant`, `provider`, `onnx_path`, and `onnx_sha256`.
+5. Write the sidecar manifest with `license` and `sha256`.
+6. Set `backend`, `preset`, `variant`, `provider`, `onnx_path`, and `onnx_sha256`.
 
 Class ids follow the COCO mapping used by the export (`person` = 0, `cell phone` = 67 in the common 80-class layout). If your export uses a different head, override the id lists.
 
@@ -81,4 +108,4 @@ The object counter defaults to the built-in OpenCV matcher. You can later point 
 
 ## Verification
 
-Taktview checks `onnx_sha256` when the value is non-empty and refuses to start the ONNX backend on mismatch. Leave the field empty only for local experiments.
+Taktview always checks the manifest SHA-256 and refuses to start the ONNX backend on mismatch. If `onnx_sha256` is also set, it must match both the file and the manifest.

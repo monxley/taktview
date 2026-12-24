@@ -48,6 +48,7 @@ from taktview.config import (
     redact_source,
     save_config,
 )
+from taktview.empty_zone import EmptyZoneError, validate_station_id
 from taktview.metrics import Metrics
 from taktview.pipeline import Pipeline
 from taktview.privacy import ensure_privacy_mode
@@ -65,6 +66,7 @@ from taktview.security import (
     validate_camera_source,
 )
 from taktview.setup_flow import probe_usb_cameras, test_source
+from taktview.shift_report import dwell_summary, shift_report_csv, shift_report_html
 from taktview.storage import EventStore
 from taktview.timeline import build_timeline
 
@@ -96,6 +98,10 @@ class StationPayload(BaseModel):
     motion_threshold: float = 0.02
     alert_cooldown_s: float = 120.0
     operator_label: str = ""
+    empty_area_threshold: float = 0.12
+    empty_pixel_delta: int = 28
+    stack_min_saturation: int = 70
+    stack_min_value: int = 70
 
 
 class ObjectCreate(BaseModel):
@@ -200,7 +206,7 @@ def create_app(
     enable_docs = docs_enabled()
     app = FastAPI(
         title="Taktview",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,
@@ -393,6 +399,106 @@ def create_app(
     def summary(request: Request) -> dict[str, Any]:
         payload: dict[str, Any] = request.app.state.store.summary()
         return payload
+
+    @app.get("/api/dwell")
+    def dwell_status(request: Request) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        statuses = [
+            status.__dict__
+            for status in runtime.station_statuses()
+            if status.zone_type == "dwell_zone"
+        ]
+        return {"stations": statuses, "summary": dwell_summary(request.app.state.store)}
+
+    @app.get("/api/shift-report")
+    def shift_report(request: Request) -> dict[str, Any]:
+        return dwell_summary(request.app.state.store)
+
+    @app.get("/api/shift-report.csv")
+    def shift_report_csv_route(request: Request) -> Response:
+        body = shift_report_csv(request.app.state.store)
+        return Response(
+            content=body,
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=taktview-shift-report.csv"},
+        )
+
+    @app.get("/api/shift-report.html")
+    def shift_report_html_route(request: Request) -> HTMLResponse:
+        return HTMLResponse(shift_report_html(request.app.state.store))
+
+    @app.get("/api/stack-lights")
+    def stack_lights(request: Request) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        stations = [
+            status.__dict__
+            for status in runtime.station_statuses()
+            if status.zone_type == "stack_light"
+        ]
+        return {"stations": stations}
+
+    @app.get("/api/empty-zones")
+    def empty_zones(request: Request) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        stations = []
+        for status in runtime.station_statuses():
+            if status.zone_type != "empty_zone":
+                continue
+            payload = dict(status.__dict__)
+            payload.update(runtime.empty_store.metadata(status.station_id))
+            stations.append(payload)
+        return {"stations": stations}
+
+    def _empty_station_id(raw: str) -> str:
+        try:
+            return validate_station_id(raw)
+        except EmptyZoneError as exc:
+            raise HTTPException(status_code=404, detail="empty zone not found") from exc
+
+    @app.get("/api/stations/{station_id}/empty-reference")
+    def get_empty_reference(station_id: str, request: Request) -> dict[str, Any]:
+        sid = _empty_station_id(station_id)
+        runtime: Pipeline = request.app.state.pipeline
+        station = next((item for item in runtime.config.stations if item.id == sid), None)
+        if station is None or station.zone_type != "empty_zone":
+            raise HTTPException(status_code=404, detail="empty zone not found")
+        return runtime.empty_store.metadata(sid)
+
+    @app.post("/api/stations/{station_id}/empty-reference")
+    def capture_empty_reference(station_id: str, request: Request) -> dict[str, Any]:
+        sid = _empty_station_id(station_id)
+        runtime: Pipeline = request.app.state.pipeline
+        try:
+            return runtime.capture_empty_reference(sid)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="empty zone not found") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except EmptyZoneError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/stations/{station_id}/empty-reference/upload")
+    async def upload_empty_reference(
+        station_id: str,
+        request: Request,
+        file: Annotated[UploadFile, File()],
+    ) -> dict[str, Any]:
+        sid = _empty_station_id(station_id)
+        runtime: Pipeline = request.app.state.pipeline
+        station = next((item for item in runtime.config.stations if item.id == sid), None)
+        if station is None or station.zone_type != "empty_zone":
+            raise HTTPException(status_code=404, detail="empty zone not found")
+        payload = await file.read()
+        try:
+            runtime.empty_store.save_upload(sid, payload, file.content_type, file.filename or "")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        tracker = runtime.empty_zones.get(sid)
+        if tracker is not None:
+            tracker.has_reference = True
+            if tracker.state == "unset":
+                tracker.state = "clear"
+        return runtime.empty_store.metadata(sid)
 
     @app.get("/api/timeline")
     def timeline(request: Request) -> dict[str, Any]:

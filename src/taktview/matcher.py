@@ -11,8 +11,8 @@ import numpy as np
 
 from taktview.catalog import ObjectCatalog, ObjectProfile
 from taktview.config import ObjectCounterConfig
-from taktview.detector import verify_sha256
 from taktview.geometry import polygon_bbox
+from taktview.model_guard import ModelGuardError, verify_onnx_model
 from taktview.synthetic import kit_bbox
 
 
@@ -120,7 +120,10 @@ class OnnxObjectMatcher:
                 f"ONNX encoder not found at {path}. Export an Apache-2.0 image encoder "
                 "(DINOv2, MobileNet, or CLIP). Do not use Ultralytics/AGPL packages."
             )
-        verify_sha256(path, config.onnx_sha256)
+        try:
+            verify_onnx_model(path, config.onnx_sha256, config.onnx_manifest)
+        except ModelGuardError as exc:
+            raise ValueError(str(exc)) from exc
         self.catalog = catalog
         self.session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name

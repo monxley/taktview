@@ -14,8 +14,15 @@ def test_example_config_loads(config_path: Path) -> None:
     assert cfg.recording.mode == "off"
     assert cfg.recording.compression.audio is False
     assert cfg.detector.backend == "mock"
-    assert len(cfg.stations) == 3
+    assert len(cfg.stations) == 6
     assert cfg.stations[2].zone_type == "danger_zone"
+    assert {station.zone_type for station in cfg.stations} >= {
+        "workstation",
+        "danger_zone",
+        "dwell_zone",
+        "stack_light",
+        "empty_zone",
+    }
 
 
 def test_privacy_mode_false_rejected(example_config_dict: dict) -> None:

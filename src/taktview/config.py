@@ -15,7 +15,13 @@ DetectorBackend = Literal["mock", "demo", "motion", "onnx", "rfdetr", "dfine", "
 DetectorPreset = Literal["custom", "rfdetr", "dfine", "rtdetr"]
 DetectorProvider = Literal["cpu", "openvino", "cuda"]
 RfDetrVariant = Literal["nano", "small", "medium", "large"]
-ZoneType = Literal["workstation", "danger_zone"]
+ZoneType = Literal[
+    "workstation",
+    "danger_zone",
+    "dwell_zone",
+    "stack_light",
+    "empty_zone",
+]
 RecordingMode = Literal["off", "event", "continuous"]
 RecordingCodec = Literal["h264", "h265", "mjpeg", "copy", "libx264", "libx265"]
 RecordingPreset = Literal["ultrafast", "veryfast", "fast", "medium"]
@@ -67,6 +73,10 @@ class StationConfig(BaseModel):
     alert_cooldown_s: float = Field(default=120.0, ge=0)
     operator_label: str = ""
     recording: RecordingOverride | None = None
+    empty_area_threshold: float = Field(default=0.12, ge=0.0, le=1.0)
+    empty_pixel_delta: int = Field(default=28, ge=1, le=255)
+    stack_min_saturation: int = Field(default=70, ge=0, le=255)
+    stack_min_value: int = Field(default=70, ge=0, le=255)
 
     @field_validator("name")
     @classmethod
@@ -99,6 +109,7 @@ class ObjectCounterConfig(BaseModel):
     max_upload_bytes: int = Field(default=2_000_000, ge=1024)
     onnx_path: str = "models/encoder.onnx"
     onnx_sha256: str = ""
+    onnx_manifest: str = ""
 
 
 class DetectorConfig(BaseModel):
@@ -108,6 +119,7 @@ class DetectorConfig(BaseModel):
     provider: DetectorProvider = "cpu"
     onnx_path: str = "models/detector.onnx"
     onnx_sha256: str = ""
+    onnx_manifest: str = ""
     confidence: float = Field(default=0.45, ge=0.0, le=1.0)
     person_class_ids: list[int] = Field(default_factory=lambda: [0])
     phone_class_ids: list[int] = Field(default_factory=lambda: [67])
@@ -249,8 +261,20 @@ class AppConfig(BaseModel):
     object_counter: ObjectCounterConfig = Field(default_factory=ObjectCounterConfig)
     alerts: AlertConfig = Field(default_factory=AlertConfig)
     recording: RecordingConfig = Field(default_factory=RecordingConfig)
+    empty_zone_ref_dir: str = "data/empty-zone-refs"
     cameras: list[CameraConfig]
     stations: list[StationConfig]
+
+    @field_validator("empty_zone_ref_dir")
+    @classmethod
+    def empty_refs_stay_in_data(cls, value: str) -> str:
+        from taktview.recording.paths import RecordingPathError, normalize_storage_dir
+
+        try:
+            normalize_storage_dir(value)
+        except RecordingPathError as exc:
+            raise ValueError(str(exc).replace("storage_dir", "empty_zone_ref_dir")) from exc
+        return value
 
     @model_validator(mode="after")
     def validate_graph(self) -> AppConfig:
@@ -285,6 +309,7 @@ class AppConfig(BaseModel):
 
         try:
             resolve_storage_dir(self.recording.storage_dir, data_dir)
+            resolve_storage_dir(self.empty_zone_ref_dir, data_dir)
             for camera in self.cameras:
                 if camera.recording and camera.recording.storage_dir:
                     resolve_storage_dir(camera.recording.storage_dir, data_dir)

@@ -30,6 +30,13 @@ PROTECTED = [
     "/api/settings",
     "/api/recordings/1/stream",
     "/api/recordings/1/download",
+    "/api/dwell",
+    "/api/shift-report",
+    "/api/shift-report.csv",
+    "/api/shift-report.html",
+    "/api/stack-lights",
+    "/api/empty-zones",
+    "/api/stations/empty-bench/empty-reference",
 ]
 
 

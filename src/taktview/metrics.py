@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 
-from taktview.models import STATION_STATES, StationState
+from taktview.models import STACK_LIGHT_STATES, STATION_STATES, StationState
 
 
 class Metrics:
@@ -94,6 +94,24 @@ class Metrics:
             "Recording encode, encrypt, or retention errors",
             registry=self.registry,
         )
+        self.machine_state = Gauge(
+            "taktview_machine_state",
+            "1 if the stack light is currently in this state",
+            ["station_id", "state"],
+            registry=self.registry,
+        )
+        self.dwell_seconds = Counter(
+            "taktview_dwell_seconds_total",
+            "Completed dwell-zone occupancy seconds",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.empty_zone_alerts = Counter(
+            "taktview_empty_zone_alerts_total",
+            "Anonymized empty-zone obstruction alerts",
+            ["station_id"],
+            registry=self.registry,
+        )
         self.recording_active.set(0)
         self.recordings_count.set(0)
         self._seen_errors: dict[str, int] = {}
@@ -146,6 +164,19 @@ class Metrics:
         if takt_s is None:
             return
         self.takt_seconds.labels(station_id=station_id).set(takt_s)
+
+    def set_machine_state(self, station_id: str, state: str) -> None:
+        for candidate in STACK_LIGHT_STATES:
+            self.machine_state.labels(station_id=station_id, state=candidate).set(
+                1.0 if candidate == state else 0.0
+            )
+
+    def add_dwell_seconds(self, station_id: str, duration_s: float) -> None:
+        if duration_s > 0:
+            self.dwell_seconds.labels(station_id=station_id).inc(duration_s)
+
+    def add_empty_zone_alert(self, station_id: str) -> None:
+        self.empty_zone_alerts.labels(station_id=station_id).inc()
 
     def set_recording_active(self, active: bool) -> None:
         self.recording_active.set(1.0 if active else 0.0)

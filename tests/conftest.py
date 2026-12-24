@@ -26,6 +26,7 @@ def config_path(tmp_path: Path, example_config_dict: dict) -> Path:
     payload["database_path"] = str(tmp_path / "taktview.db")
     payload.setdefault("object_counter", {})
     payload["object_counter"]["catalog_dir"] = str(tmp_path / "object-catalog")
+    payload["empty_zone_ref_dir"] = "data/empty-zone-refs"
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
     return path

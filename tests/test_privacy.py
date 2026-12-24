@@ -48,12 +48,16 @@ def test_pipeline_does_not_write_frames(
         store.close()
     assert writes == []
     leaked = [
-        path for path in scan_persisted_frames(tmp_path) if "object-catalog" not in path.parts
+        path
+        for path in scan_persisted_frames(tmp_path)
+        if "object-catalog" not in path.parts and "empty-zone-refs" not in path.parts
     ]
     assert leaked == []
     leftovers = [
         path
         for path in tmp_path.rglob("*")
-        if path.suffix.lower() in {".jpg", ".png", ".mp4"} and "object-catalog" not in path.parts
+        if path.suffix.lower() in {".jpg", ".png", ".mp4"}
+        and "object-catalog" not in path.parts
+        and "empty-zone-refs" not in path.parts
     ]
     assert leftovers == []

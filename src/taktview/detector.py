@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from pathlib import Path
 from typing import Any, Protocol
@@ -11,6 +10,7 @@ import cv2
 import numpy as np
 
 from taktview.config import DetectorConfig
+from taktview.model_guard import ModelGuardError, sha256_file, verify_onnx_model
 from taktview.models import Detection
 from taktview.synthetic import scene_detections
 
@@ -72,14 +72,6 @@ class MotionDetector:
         return detections
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def verify_sha256(path: Path, expected: str) -> None:
     expected = expected.strip().lower()
     if not expected:
@@ -134,7 +126,10 @@ class OnnxDetector:
                     "Do not use RF-DETR Atto/Femto/Pico/XL/2XL (PML 1.0) or "
                     "Ultralytics YOLO weights (AGPL-3.0)."
                 )
-            verify_sha256(path, config.onnx_sha256)
+            try:
+                verify_onnx_model(path, config.onnx_sha256, config.onnx_manifest)
+            except ModelGuardError as exc:
+                raise ValueError(str(exc)) from exc
             self.session = ort.InferenceSession(
                 str(path), providers=resolve_providers(config.provider)
             )

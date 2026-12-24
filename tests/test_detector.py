@@ -113,7 +113,7 @@ def test_sha256_mismatch_blocks_onnx_load(tmp_path: Path) -> None:
         onnx_path=str(path),
         onnx_sha256="00" * 32,
     )
-    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+    with pytest.raises(ValueError, match="no license manifest|SHA-256 mismatch"):
         OnnxDetector(config)
 
 

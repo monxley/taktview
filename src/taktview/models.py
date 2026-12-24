@@ -5,7 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-StationState = Literal["active", "absent", "idle", "phone", "clear", "intrusion"]
+StationState = Literal[
+    "active",
+    "absent",
+    "idle",
+    "phone",
+    "clear",
+    "intrusion",
+    "empty",
+    "occupied",
+    "red",
+    "yellow",
+    "green",
+    "off",
+    "unset",
+    "obstructed",
+]
 STATION_STATES: tuple[StationState, ...] = (
     "active",
     "absent",
@@ -13,10 +28,27 @@ STATION_STATES: tuple[StationState, ...] = (
     "phone",
     "clear",
     "intrusion",
+    "empty",
+    "occupied",
+    "red",
+    "yellow",
+    "green",
+    "off",
+    "unset",
+    "obstructed",
 )
 WORKSTATION_STATES: tuple[StationState, ...] = ("active", "absent", "idle", "phone")
-EventState = StationState | Literal["danger_zone_intrusion"]
-ZoneType = Literal["workstation", "danger_zone"]
+STACK_LIGHT_STATES: tuple[StationState, ...] = ("red", "yellow", "green", "off")
+EventState = (
+    StationState | Literal["danger_zone_intrusion", "dwell", "empty_zone_alert", "stack_light"]
+)
+ZoneType = Literal[
+    "workstation",
+    "danger_zone",
+    "dwell_zone",
+    "stack_light",
+    "empty_zone",
+]
 
 
 @dataclass(frozen=True)
@@ -48,6 +80,10 @@ class StationStatus:
     zone_type: ZoneType = "workstation"
     takt_s: float | None = None
     last_cycle_s: float | None = None
+    dwell_s: float | None = None
+    machine_state: str | None = None
+    area_fraction: float | None = None
+    has_reference: bool | None = None
 
 
 @dataclass

@@ -55,6 +55,15 @@ def actor_for_station(station_id: str, elapsed_s: float) -> Actor:
 
 
 AISLE_BBOX = (0.44, 0.78, 0.56, 0.96)
+DWELL_BBOX = (0.03, 0.03, 0.16, 0.14)
+STACK_ROI = (0.46, 0.02, 0.54, 0.15)
+EMPTY_ROI = (0.83, 0.02, 0.98, 0.15)
+STACK_COLORS_BGR = {
+    "green": (40, 200, 40),
+    "yellow": (20, 210, 230),
+    "red": (30, 30, 220),
+    "off": (36, 40, 44),
+}
 
 
 def aisle_occupied(elapsed_s: float) -> bool:
@@ -62,10 +71,33 @@ def aisle_occupied(elapsed_s: float) -> bool:
     return 4.0 <= (elapsed_s % 16.0) < 10.0
 
 
+def dwell_occupied(elapsed_s: float) -> bool:
+    """Scripted presence in the demo dwell gate."""
+    return 2.0 <= (elapsed_s % 20.0) < 10.0
+
+
+def empty_zone_cluttered(elapsed_s: float) -> bool:
+    """Scripted leftover object on the demo empty bench."""
+    return 8.0 <= (elapsed_s % 24.0) < 16.0
+
+
+def stack_light_state(elapsed_s: float) -> str:
+    phase = elapsed_s % 32.0
+    if phase < 8.0:
+        return "green"
+    if phase < 16.0:
+        return "yellow"
+    if phase < 24.0:
+        return "red"
+    return "off"
+
+
 def scene_detections(elapsed_s: float, station_ids: list[str] | None = None) -> list[Detection]:
     ids = station_ids or ["station-a", "station-b"]
     detections: list[Detection] = []
     for station_id in ids:
+        if "dwell" in station_id:
+            continue
         actor = actor_for_station(station_id, elapsed_s)
         if actor.occupied:
             bbox = actor.bbox
@@ -77,6 +109,8 @@ def scene_detections(elapsed_s: float, station_ids: list[str] | None = None) -> 
             detections.append(Detection(label="cell phone", confidence=0.97, bbox=actor.phone_bbox))
     if aisle_occupied(elapsed_s):
         detections.append(Detection(label="person", confidence=0.98, bbox=AISLE_BBOX))
+    if dwell_occupied(elapsed_s):
+        detections.append(Detection(label="person", confidence=0.97, bbox=DWELL_BBOX))
     return detections
 
 
@@ -102,6 +136,13 @@ def render_frame(
     _draw_bench(frame, 0.40, 0.74, 0.60, 0.98, (48, 36, 36))
     if aisle_occupied(elapsed_s):
         _draw_worker(frame, AISLE_BBOX, working=False, t=elapsed_s)
+    _draw_bench(frame, 0.01, 0.01, 0.18, 0.16, (44, 50, 56))
+    if dwell_occupied(elapsed_s):
+        _draw_worker(frame, DWELL_BBOX, working=False, t=elapsed_s)
+    _draw_stack_light(frame, stack_light_state(elapsed_s))
+    _draw_bench(frame, 0.82, 0.01, 0.99, 0.16, (50, 56, 62))
+    if empty_zone_cluttered(elapsed_s):
+        _draw_kit(frame, (0.86, 0.05, 0.95, 0.13))
     return frame
 
 
@@ -177,6 +218,17 @@ def _draw_kit(frame: np.ndarray, bbox: tuple[float, float, float, float]) -> Non
     frame[ya:yb, xa:xb] = (20, 140, 210)
     mid = ya + max(2, (yb - ya) // 4)
     frame[mid : mid + 3, xa + 3 : max(xa + 4, xb - 3)] = (16, 110, 180)
+
+
+def _draw_stack_light(frame: np.ndarray, state: str) -> None:
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = STACK_ROI
+    xa, ya, xb, yb = _px(x1, w), _px(y1, h), _px(x2, w), _px(y2, h)
+    frame[ya:yb, xa:xb] = (22, 24, 26)
+    color = STACK_COLORS_BGR.get(state, STACK_COLORS_BGR["off"])
+    inset_x = max(1, (xb - xa) // 5)
+    inset_y = max(1, (yb - ya) // 6)
+    frame[ya + inset_y : yb - inset_y, xa + inset_x : xb - inset_x] = color
 
 
 def _draw_phone(frame: np.ndarray, bbox: tuple[float, float, float, float]) -> None:

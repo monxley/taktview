@@ -41,7 +41,7 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
 
         stations = client.get("/api/stations")
         assert stations.status_code == 200
-        assert len(stations.json()["stations"]) == 3
+        assert len(stations.json()["stations"]) == 6
 
         events = client.get("/api/events")
         assert events.status_code == 200
@@ -53,12 +53,25 @@ def test_api_routes_csv_metrics_and_zone_save(config_path: Path) -> None:
         metrics = client.get("/metrics")
         assert metrics.status_code == 200
         assert "taktview_station_state" in metrics.text
+        assert "taktview_machine_state" in metrics.text
+
+        dwell = client.get("/api/dwell")
+        assert dwell.status_code == 200
+        shift_csv = client.get("/api/shift-report.csv")
+        assert shift_csv.status_code == 200
+        shift_html = client.get("/api/shift-report.html")
+        assert shift_html.status_code == 200
+        assert "Taktview shift report" in shift_html.text
+        lights = client.get("/api/stack-lights")
+        assert lights.status_code == 200
+        empty = client.get("/api/empty-zones")
+        assert empty.status_code == 200
 
         timeline = client.get("/api/timeline")
         assert timeline.status_code == 200
         body = timeline.json()
         assert "window_start" in body
-        assert len(body["stations"]) == 3
+        assert len(body["stations"]) == 6
 
         current = client.get("/api/config").json()
         station = current["stations"][0]

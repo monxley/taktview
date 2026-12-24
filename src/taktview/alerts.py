@@ -14,6 +14,16 @@ from taktview.models import EventState
 logger = logging.getLogger(__name__)
 
 
+def _alert_text(station_name: str, state: EventState) -> str:
+    if state == "danger_zone_intrusion":
+        return f"Taktview: danger zone intrusion at {station_name}"
+    if state == "empty_zone_alert":
+        return f"Taktview: empty zone obstructed at {station_name}"
+    if state in {"red", "yellow"}:
+        return f"Taktview: stack light {state} at {station_name}"
+    return f"Taktview: {station_name} is {state}"
+
+
 class AlertDispatcher:
     def __init__(
         self,
@@ -43,7 +53,7 @@ class AlertDispatcher:
         cooldown_s: float,
         camera_id: str,
     ) -> bool:
-        if state in {"active", "clear"}:
+        if state in {"active", "clear", "empty", "off", "green", "unset"}:
             return False
         now = self._clock()
         key = (station_id, state)
@@ -56,11 +66,7 @@ class AlertDispatcher:
             "station_name": station_name,
             "camera_id": camera_id,
             "state": state,
-            "text": (
-                f"Taktview: danger zone intrusion at {station_name}"
-                if state == "danger_zone_intrusion"
-                else f"Taktview: {station_name} is {state}"
-            ),
+            "text": _alert_text(station_name, state),
         }
         self._dispatch(payload)
         return True

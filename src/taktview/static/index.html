@@ -33,6 +33,8 @@
     </dl>
     <button type="button" class="btn" id="btn-wizard">Setup wizard</button>
     <button type="button" class="btn" id="btn-csv">Download CSV</button>
+    <button type="button" class="btn" id="btn-shift-csv">Shift CSV</button>
+    <button type="button" class="btn" id="btn-shift-html">Shift HTML</button>
     <button type="button" class="btn" id="btn-logout">Log out</button>
   </header>
 
@@ -78,6 +80,9 @@
           <li><span class="swatch absent"></span>absent</li>
           <li><span class="swatch phone"></span>phone</li>
           <li><span class="swatch intrusion"></span>danger</li>
+          <li><span class="swatch occupied"></span>dwell</li>
+          <li><span class="swatch red"></span>stack</li>
+          <li><span class="swatch obstructed"></span>5S</li>
         </ul>
       </div>
       <div class="timeline-axis" id="timeline-axis" aria-hidden="true"></div>
@@ -128,6 +133,9 @@
             <select id="zone-type">
               <option value="workstation">workstation</option>
               <option value="danger_zone">danger_zone</option>
+              <option value="dwell_zone">dwell_zone</option>
+              <option value="stack_light">stack_light</option>
+              <option value="empty_zone">empty_zone</option>
             </select>
           </label>
           <label>Present after (s) <input id="zone-present" name="present" type="number" min="0" step="0.5"></label>
@@ -136,8 +144,12 @@
           <label>Idle after (s) <input id="zone-idle" name="idle" type="number" min="0" step="0.5"></label>
           <label>Motion threshold <input id="zone-motion" name="motion" type="number" min="0" step="0.001"></label>
           <label>Alert cooldown (s) <input id="zone-cooldown" name="cooldown" type="number" min="0" step="1"></label>
+          <label>Empty-zone area threshold <input id="zone-empty-area" type="number" min="0" max="1" step="0.01"></label>
+          <label>Empty-zone pixel delta <input id="zone-empty-delta" type="number" min="1" max="255" step="1"></label>
           <div class="form-actions">
             <button type="button" class="btn" id="btn-apply">Apply to selected zone</button>
+            <button type="button" class="btn" id="btn-capture-empty">Capture empty reference</button>
+            <label class="inline">Upload empty reference <input id="empty-ref-file" type="file" accept="image/jpeg,image/png"></label>
             <button type="button" class="btn danger" id="btn-delete">Delete zone</button>
           </div>
         </form>

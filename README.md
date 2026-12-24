@@ -77,7 +77,7 @@ Out of the box, the demo stream and mock detector need no custom training footag
 
 Box and kit counting works from uploaded reference photos of the object, from one or more angles. The default matcher is the implemented OpenCV descriptor matcher (ORB features, HSV color, aspect ratio, and template check). An optional ONNX embedding slot exists for an operator-supplied Apache-2.0 encoder; no encoder weights ship with this repository.
 
-Plant-specific defects, custom PPE classes, and machine stack-light states still need real labeled footage later. Those are not trained or claimed in this revision.
+v0.4 adds dwell timers, an HSV stack-light detector, and an empty-zone baseline check. Those features use geometry, color, and operator-captured references. They do not need plant-specific training data. Real camera and stack-light validation on a live line is still pending.
 
 ## What you get
 
@@ -87,6 +87,10 @@ Plant-specific defects, custom PPE classes, and machine stack-light states still
 - Color shift timeline
 - Object counter from reference photos of a box or kit
 - Zone editor on a RAM snapshot
+- Dwell-zone timers for gates, QA stands, and ESD mats, plus a shift report in CSV and HTML
+- Stack-light state from an HSV ROI (`red` / `yellow` / `green` / `off`) and `taktview_machine_state`
+- Empty-zone / 5S check against an operator-captured reference snapshot
+- Model license and SHA-256 guard before any ONNX load
 - CSV export and Prometheus metrics
 - Optional recordings tab with privacy banner, retention, and clip list
 
@@ -119,7 +123,7 @@ Optional paid on-prem plugins and turnkey boxes can add 1C / MES / ERP / Bitrix2
 
 Default demo mode needs no model download. For a real camera you can later use an Apache-2.0 ONNX detector (`rfdetr`, `dfine`, or `rtdetr`). Details: [docs/models.md](docs/models.md).
 
-**Do not use Ultralytics YOLO or the `ultralytics` package.** Those are AGPL-3.0. **Do not bundle RF-DETR Atto / Femto / Pico / XL / 2XL** (PML 1.0).
+**Do not use Ultralytics YOLO or the `ultralytics` package.** Those are AGPL-3.0. **Do not bundle RF-DETR Atto / Femto / Pico / XL / 2XL** (PML 1.0). ONNX loads fail closed unless a sidecar manifest records an allowed license and a matching SHA-256. See [docs/models.md](docs/models.md).
 
 ## Developer checks
 
@@ -133,11 +137,11 @@ pytest
 
 ## Hardware
 
-Pilot cells can run on an Intel N100/N150 mini-PC. Larger cells can use a Jetson Orin Nano Super 8 GB or a local GPU server. These are deployment classes, not measurements from this repository.
+Pilot cells can run on an Intel N100/N150 mini-PC. Larger cells can use a Jetson Orin Nano Super 8 GB or a local GPU server. These are deployment classes, not measurements from this repository. Synthetic multi-camera numbers from the benchmark VM are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Roadmap
 
-PPE, stack lights, 5S, and ESD checks can come later. The Apache-2.0 core stays local-first.
+PPE, falls, forklifts, and plant-trained defect models can come later. The Apache-2.0 core stays local-first.
 
 ## License
 

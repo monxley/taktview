@@ -92,6 +92,12 @@ function fillForm(station) {
   $("zone-idle").value = station ? station.idle_after_s : "";
   $("zone-motion").value = station ? station.motion_threshold : "";
   $("zone-cooldown").value = station ? station.alert_cooldown_s : "";
+  $("zone-empty-area").value = station && station.empty_area_threshold != null
+    ? station.empty_area_threshold
+    : 0.12;
+  $("zone-empty-delta").value = station && station.empty_pixel_delta != null
+    ? station.empty_pixel_delta
+    : 28;
 }
 
 function canvasPoint(event) {
@@ -128,7 +134,7 @@ function draw() {
       station.id === state.selectedId,
       station.name,
       false,
-      station.zone_type === "danger_zone",
+      station.zone_type,
     );
   }
   if (state.draft.length) {
@@ -136,7 +142,15 @@ function draw() {
   }
 }
 
-function drawPolygon(polygon, selected, label, draft, danger) {
+function zoneStroke(zoneType, selected) {
+  if (zoneType === "danger_zone") return "#c4514a";
+  if (zoneType === "dwell_zone") return "#3d9ad1";
+  if (zoneType === "stack_light") return "#d0b03a";
+  if (zoneType === "empty_zone") return "#7aa36d";
+  return selected ? "#d7dee3" : "#6d8ea3";
+}
+
+function drawPolygon(polygon, selected, label, draft, zoneType) {
   if (!polygon.length) return;
   ctx.beginPath();
   polygon.forEach(([x, y], idx) => {
@@ -146,10 +160,10 @@ function drawPolygon(polygon, selected, label, draft, danger) {
     else ctx.lineTo(px, py);
   });
   if (!draft || polygon.length > 2) ctx.closePath();
-  ctx.strokeStyle = danger ? "#c4514a" : selected ? "#d7dee3" : "#6d8ea3";
+  ctx.strokeStyle = selected ? "#d7dee3" : zoneStroke(zoneType, selected);
   ctx.lineWidth = selected ? 2.5 : 1.5;
   ctx.stroke();
-  ctx.fillStyle = danger
+  ctx.fillStyle = zoneType === "danger_zone"
     ? "rgba(196, 81, 74, 0.16)"
     : selected
       ? "rgba(109, 142, 163, 0.18)"
@@ -206,8 +220,17 @@ function renderStations(payload) {
     card.querySelector(".state-pill").textContent = station.state;
     const takt = station.takt_s == null ? "—" : formatSeconds(station.takt_s);
     const last = station.last_cycle_s == null ? "—" : formatSeconds(station.last_cycle_s);
+    let extra = `takt ${takt} · last ${last}`;
+    if (station.zone_type === "dwell_zone") {
+      extra = `dwell ${formatSeconds(station.dwell_s || 0)}`;
+    } else if (station.zone_type === "stack_light") {
+      extra = `machine ${station.machine_state || station.state}`;
+    } else if (station.zone_type === "empty_zone") {
+      const area = station.area_fraction == null ? "—" : `${Math.round(station.area_fraction * 100)}%`;
+      extra = `changed ${area} · ref ${station.has_reference ? "yes" : "no"}`;
+    }
     card.querySelector(".meta-line").textContent =
-      `${station.station_id} · ${formatSeconds(station.duration_s)} in state · takt ${takt} · last ${last}`;
+      `${station.station_id} · ${station.zone_type || "workstation"} · ${formatSeconds(station.duration_s)} in state · ${extra}`;
   }
   for (const card of [...grid.querySelectorAll(".station-card")]) {
     if (!seen.has(card.dataset.id)) card.remove();
@@ -380,6 +403,8 @@ function applyForm() {
   station.idle_after_s = Number($("zone-idle").value);
   station.motion_threshold = Number($("zone-motion").value);
   station.alert_cooldown_s = Number($("zone-cooldown").value);
+  station.empty_area_threshold = Number($("zone-empty-area").value);
+  station.empty_pixel_delta = Number($("zone-empty-delta").value);
   draw();
   setStatus("Zone fields updated locally. Save to write config.");
 }
@@ -439,6 +464,10 @@ function closeDraft() {
     idle_after_s: Number($("zone-idle").value) || 90,
     motion_threshold: Number($("zone-motion").value) || 0.02,
     alert_cooldown_s: Number($("zone-cooldown").value) || 120,
+    empty_area_threshold: Number($("zone-empty-area").value) || 0.12,
+    empty_pixel_delta: Number($("zone-empty-delta").value) || 28,
+    stack_min_saturation: 70,
+    stack_min_value: 70,
   };
   state.config.stations.push(station);
   state.selectedId = id;
@@ -516,17 +545,68 @@ $("btn-delete").addEventListener("click", () => {
   draw();
   setStatus("Zone removed locally. Save to write config.");
 });
+async function downloadBlob(url, filename) {
+  const response = await apiFetch(url);
+  if (!response.ok) throw new Error("Download failed");
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(objectUrl);
+}
+
 $("btn-csv").addEventListener("click", async () => {
   try {
-    const response = await apiFetch("/api/events.csv");
-    if (!response.ok) throw new Error("CSV download failed");
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "taktview-events.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+    await downloadBlob("/api/events.csv", "taktview-events.csv");
+  } catch (err) {
+    setStatus(String(err));
+  }
+});
+$("btn-shift-csv").addEventListener("click", async () => {
+  try {
+    await downloadBlob("/api/shift-report.csv", "taktview-shift-report.csv");
+  } catch (err) {
+    setStatus(String(err));
+  }
+});
+$("btn-shift-html").addEventListener("click", async () => {
+  try {
+    await downloadBlob("/api/shift-report.html", "taktview-shift-report.html");
+  } catch (err) {
+    setStatus(String(err));
+  }
+});
+$("btn-capture-empty").addEventListener("click", async () => {
+  const station = selectedStation();
+  if (!station || station.zone_type !== "empty_zone") {
+    setStatus("Select an empty_zone first.");
+    return;
+  }
+  try {
+    await fetchJson(`/api/stations/${station.id}/empty-reference`, { method: "POST" });
+    setStatus("Empty-zone reference captured from the current RAM snapshot.");
+  } catch (err) {
+    setStatus(String(err));
+  }
+});
+$("empty-ref-file").addEventListener("change", async (event) => {
+  const station = selectedStation();
+  const file = event.target.files && event.target.files[0];
+  if (!station || station.zone_type !== "empty_zone" || !file) {
+    setStatus("Select an empty_zone and a JPEG/PNG reference.");
+    return;
+  }
+  try {
+    const body = new FormData();
+    body.append("file", file);
+    const response = await apiFetch(`/api/stations/${station.id}/empty-reference/upload`, {
+      method: "POST",
+      body,
+    });
+    if (!response.ok) throw new Error("Could not store empty-zone reference.");
+    setStatus("Empty-zone reference uploaded.");
   } catch (err) {
     setStatus(String(err));
   }
@@ -713,7 +793,7 @@ function drawWizardCanvas() {
         else ctx.lineTo(px, py);
       });
       ctx.closePath();
-      ctx.strokeStyle = zone.zone_type === "danger_zone" ? "#c4514a" : "#6d8ea3";
+      ctx.strokeStyle = zoneStroke(zone.zone_type, false);
       ctx.stroke();
       ctx.fillStyle = zone.zone_type === "danger_zone"
         ? "rgba(196, 81, 74, 0.16)"

@@ -20,6 +20,14 @@ from taktview.config import AppConfig, StationConfig, source_kind
 from taktview.counter import CountTracker
 from taktview.danger import DangerZoneTracker
 from taktview.detector import Detector, build_detector
+from taktview.dwell import DwellZoneTracker
+from taktview.empty_zone import (
+    EmptyZoneStore,
+    EmptyZoneTracker,
+    changed_area_fraction,
+    crop_zone,
+    resolve_empty_zone_dir,
+)
 from taktview.geometry import bbox_center, detection_in_zone
 from taktview.matcher import ObjectMatcher, build_matcher
 from taktview.metrics import Metrics
@@ -28,6 +36,7 @@ from taktview.privacy import ensure_privacy_mode, scan_persisted_frames
 from taktview.recording.paths import resolve_storage_dir
 from taktview.recording.service import RecordingService
 from taktview.secrets import CameraSecrets
+from taktview.stack_light import StackLightTracker
 from taktview.state_machine import StationStateMachine
 from taktview.storage import EventStore, make_event
 from taktview.synthetic import render_kit_reference
@@ -97,7 +106,9 @@ class Pipeline:
             for station in config.stations
         }
 
-        station_ids = [s.id for s in config.stations if s.zone_type == "workstation"]
+        station_ids = [
+            s.id for s in config.stations if s.zone_type in {"workstation", "dwell_zone"}
+        ]
         if detector is not None:
             self.detector = detector
         else:
@@ -129,6 +140,27 @@ class Pipeline:
             for station in config.stations
             if station.zone_type == "danger_zone"
         }
+        self.dwell_zones: dict[str, DwellZoneTracker] = {
+            station.id: DwellZoneTracker(station, now)
+            for station in config.stations
+            if station.zone_type == "dwell_zone"
+        }
+        self.stack_lights: dict[str, StackLightTracker] = {
+            station.id: StackLightTracker(station, now)
+            for station in config.stations
+            if station.zone_type == "stack_light"
+        }
+        self.empty_zones: dict[str, EmptyZoneTracker] = {
+            station.id: EmptyZoneTracker(station, now)
+            for station in config.stations
+            if station.zone_type == "empty_zone"
+        }
+        data_dir = Path(config.database_path).expanduser().resolve().parent
+        self.empty_store = EmptyZoneStore(
+            resolve_empty_zone_dir(config.empty_zone_ref_dir, data_dir)
+        )
+        if config.detector.backend in {"mock", "demo"}:
+            _seed_demo_empty_references(self.empty_store, config)
         self.takt = TaktTracker()
         if autostart:
             self.start()
@@ -181,6 +213,15 @@ class Pipeline:
                 if station.zone_type == "danger_zone":
                     self._update_danger_zone(station, detections, now)
                     continue
+                if station.zone_type == "dwell_zone":
+                    self._update_dwell_zone(station, detections, now)
+                    continue
+                if station.zone_type == "stack_light":
+                    self._update_stack_light(station, frame, now)
+                    continue
+                if station.zone_type == "empty_zone":
+                    self._update_empty_zone(station, frame, now)
+                    continue
                 self._update_station(station, detections, now)
                 self._update_objects(station, frame, now, elapsed)
         self.last_tick_at = time.time()
@@ -210,6 +251,9 @@ class Pipeline:
             machines = dict(self.machines)
         result: list[StationStatus] = []
         danger = dict(self.danger_zones)
+        dwell = dict(self.dwell_zones)
+        lights = dict(self.stack_lights)
+        empty = dict(self.empty_zones)
         for station in stations:
             takt_s, last_cycle_s = self.takt.snapshot(station.id)
             if station.zone_type == "danger_zone":
@@ -228,6 +272,61 @@ class Pipeline:
                         zone_type="danger_zone",
                         takt_s=takt_s,
                         last_cycle_s=last_cycle_s,
+                    )
+                )
+                continue
+            if station.zone_type == "dwell_zone":
+                dwell_tracker = dwell[station.id]
+                result.append(
+                    StationStatus(
+                        station_id=station.id,
+                        camera_id=station.camera_id,
+                        name=station.name,
+                        state=dwell_tracker.state,  # type: ignore[arg-type]
+                        state_since=dwell_tracker.state_entered_at,
+                        duration_s=dwell_tracker.duration_s(now),
+                        occupied=dwell_tracker.occupied,
+                        phone=False,
+                        motion=0.0,
+                        zone_type="dwell_zone",
+                        dwell_s=dwell_tracker.current_dwell_s(now),
+                    )
+                )
+                continue
+            if station.zone_type == "stack_light":
+                light = lights[station.id]
+                result.append(
+                    StationStatus(
+                        station_id=station.id,
+                        camera_id=station.camera_id,
+                        name=station.name,
+                        state=light.state,
+                        state_since=light.state_entered_at,
+                        duration_s=light.duration_s(now),
+                        occupied=light.state != "off",
+                        phone=False,
+                        motion=0.0,
+                        zone_type="stack_light",
+                        machine_state=light.state,
+                    )
+                )
+                continue
+            if station.zone_type == "empty_zone":
+                empty_tracker = empty[station.id]
+                result.append(
+                    StationStatus(
+                        station_id=station.id,
+                        camera_id=station.camera_id,
+                        name=station.name,
+                        state=empty_tracker.state,  # type: ignore[arg-type]
+                        state_since=empty_tracker.state_entered_at,
+                        duration_s=empty_tracker.duration_s(now),
+                        occupied=empty_tracker.state == "obstructed",
+                        phone=False,
+                        motion=0.0,
+                        zone_type="empty_zone",
+                        area_fraction=empty_tracker.last_area_fraction,
+                        has_reference=empty_tracker.has_reference,
                     )
                 )
                 continue
@@ -300,7 +399,9 @@ class Pipeline:
             for camera in config.cameras
         }
         station_ids = [
-            station.id for station in config.stations if station.zone_type == "workstation"
+            station.id
+            for station in config.stations
+            if station.zone_type in {"workstation", "dwell_zone"}
         ]
         try:
             self.detector = build_detector(config.detector, station_ids=station_ids)
@@ -312,6 +413,10 @@ class Pipeline:
             self.matcher_error = None
         except Exception as exc:  # noqa: BLE001
             self.matcher_error = str(exc)
+        data_dir = Path(config.database_path).expanduser().resolve().parent
+        self.empty_store = EmptyZoneStore(
+            resolve_empty_zone_dir(config.empty_zone_ref_dir, data_dir)
+        )
         self.replace_stations(config.stations)
         self.apply_camera_secrets()
         if self.recording is not None:
@@ -321,24 +426,50 @@ class Pipeline:
         now = self._clock()
         with self._lock:
             self.config.stations = stations
-            existing = set(self.machines) | set(self.danger_zones)
+            existing = (
+                set(self.machines)
+                | set(self.danger_zones)
+                | set(self.dwell_zones)
+                | set(self.stack_lights)
+                | set(self.empty_zones)
+            )
             incoming = {s.id for s in stations}
             for station in stations:
+                self._drop_other_trackers(station.id, station.zone_type)
                 if station.zone_type == "danger_zone":
                     if station.id in self.danger_zones:
                         self.danger_zones[station.id].station = station
                     else:
                         self.danger_zones[station.id] = DangerZoneTracker(station, now)
-                    self.machines.pop(station.id, None)
+                    continue
+                if station.zone_type == "dwell_zone":
+                    if station.id in self.dwell_zones:
+                        self.dwell_zones[station.id].station = station
+                    else:
+                        self.dwell_zones[station.id] = DwellZoneTracker(station, now)
+                    continue
+                if station.zone_type == "stack_light":
+                    if station.id in self.stack_lights:
+                        self.stack_lights[station.id].station = station
+                    else:
+                        self.stack_lights[station.id] = StackLightTracker(station, now)
+                    continue
+                if station.zone_type == "empty_zone":
+                    if station.id in self.empty_zones:
+                        self.empty_zones[station.id].station = station
+                    else:
+                        self.empty_zones[station.id] = EmptyZoneTracker(station, now)
                     continue
                 if station.id in self.machines:
                     self.machines[station.id].station = station
                 else:
                     self.machines[station.id] = StationStateMachine(station, now)
-                self.danger_zones.pop(station.id, None)
             for stale in existing - incoming:
                 self.machines.pop(stale, None)
                 self.danger_zones.pop(stale, None)
+                self.dwell_zones.pop(stale, None)
+                self.stack_lights.pop(stale, None)
+                self.empty_zones.pop(stale, None)
                 self._centroids.pop(stale, None)
                 self._centroid_at.pop(stale, None)
                 self.trackers.pop(stale, None)
@@ -357,7 +488,25 @@ class Pipeline:
         with self._lock:
             stations = list(self.config.stations)
         for station in stations:
-            if station.zone_type == "danger_zone":
+            if station.zone_type == "dwell_zone":
+                tracker = self.dwell_zones.get(station.id)
+                if tracker is None:
+                    continue
+                flushed = tracker.flush(now)
+                if flushed is None:
+                    continue
+                self.store.insert(
+                    make_event(
+                        station.camera_id,
+                        station.id,
+                        "dwell",
+                        flushed.duration_s,
+                        {"kind": "presence", "reason": "flush"},
+                    )
+                )
+                self.metrics.add_dwell_seconds(station.id, flushed.duration_s)
+                continue
+            if station.zone_type != "workstation":
                 continue
             machine = self.machines.get(station.id)
             if machine is None:
@@ -493,6 +642,126 @@ class Pipeline:
             station.camera_id,
         )
 
+    def _drop_other_trackers(self, station_id: str, zone_type: str) -> None:
+        if zone_type != "workstation":
+            self.machines.pop(station_id, None)
+        if zone_type != "danger_zone":
+            self.danger_zones.pop(station_id, None)
+        if zone_type != "dwell_zone":
+            self.dwell_zones.pop(station_id, None)
+        if zone_type != "stack_light":
+            self.stack_lights.pop(station_id, None)
+        if zone_type != "empty_zone":
+            self.empty_zones.pop(station_id, None)
+
+    def _update_dwell_zone(
+        self, station: StationConfig, detections: list[Detection], now: float
+    ) -> None:
+        polygon = [(float(x), float(y)) for x, y in station.polygon]
+        present = any(detection_in_zone(det, polygon) for det in detections)
+        tracker = self.dwell_zones.setdefault(station.id, DwellZoneTracker(station, now))
+        tracker.station = station
+        transition = tracker.update(now, present)
+        self.metrics.set_station_state(station.id, tracker.state)  # type: ignore[arg-type]
+        if transition is None or not transition.completed:
+            return
+        self.store.insert(
+            make_event(
+                station.camera_id,
+                station.id,
+                "dwell",
+                transition.duration_s,
+                {"kind": "presence", "zone_type": "dwell_zone"},
+            )
+        )
+        self.metrics.add_dwell_seconds(station.id, transition.duration_s)
+        if self.recording is not None:
+            self.recording.notify_event(station.camera_id, station.id, now=now)
+
+    def _update_stack_light(self, station: StationConfig, frame: np.ndarray, now: float) -> None:
+        tracker = self.stack_lights.setdefault(station.id, StackLightTracker(station, now))
+        tracker.station = station
+        transition = tracker.observe(frame, now)
+        self.metrics.set_station_state(station.id, tracker.state)
+        self.metrics.set_machine_state(station.id, tracker.state)
+        if transition is None:
+            return
+        self.store.insert(
+            make_event(
+                station.camera_id,
+                station.id,
+                transition.current,
+                transition.duration_s,
+                {
+                    "zone_type": "stack_light",
+                    "previous": transition.previous,
+                    "confidence": round(tracker.last_confidence, 3),
+                },
+            )
+        )
+        if transition.current in {"red", "yellow"}:
+            self.alerts.maybe_alert(
+                station.id,
+                station.name,
+                transition.current,
+                station.alert_cooldown_s,
+                station.camera_id,
+            )
+
+    def _update_empty_zone(self, station: StationConfig, frame: np.ndarray, now: float) -> None:
+        tracker = self.empty_zones.setdefault(station.id, EmptyZoneTracker(station, now))
+        tracker.station = station
+        reference = self.empty_store.load_reference(station.id)
+        area: float | None = None
+        if reference is not None:
+            polygon = [(float(x), float(y)) for x, y in station.polygon]
+            current = crop_zone(frame, polygon)
+            area = changed_area_fraction(current, reference, station.empty_pixel_delta)
+        transition = tracker.update(now, area, reference is not None)
+        self.metrics.set_station_state(station.id, tracker.state)  # type: ignore[arg-type]
+        if transition is None or not transition.obstructed:
+            return
+        self.store.insert(
+            make_event(
+                station.camera_id,
+                station.id,
+                "empty_zone_alert",
+                transition.duration_s,
+                {
+                    "zone_type": "empty_zone",
+                    "area_fraction": round(transition.area_fraction, 4),
+                },
+            )
+        )
+        self.metrics.add_empty_zone_alert(station.id)
+        if self.recording is not None:
+            self.recording.notify_event(station.camera_id, station.id, now=now)
+        self.alerts.maybe_alert(
+            station.id,
+            station.name,
+            "empty_zone_alert",
+            station.alert_cooldown_s,
+            station.camera_id,
+        )
+
+    def capture_empty_reference(self, station_id: str) -> dict[str, object]:
+        station = next((item for item in self.config.stations if item.id == station_id), None)
+        if station is None or station.zone_type != "empty_zone":
+            raise KeyError("unknown empty zone")
+        with self._lock:
+            frame = self._frames.get(station.camera_id)
+            if frame is None:
+                raise RuntimeError("no frame in RAM for this camera yet")
+            polygon = [(float(x), float(y)) for x, y in station.polygon]
+            crop = crop_zone(frame, polygon)
+        self.empty_store.save_image(station.id, crop)
+        tracker = self.empty_zones.get(station.id)
+        if tracker is not None:
+            tracker.has_reference = True
+            if tracker.state == "unset":
+                tracker.state = "clear"
+        return self.empty_store.metadata(station.id)
+
     def _motion(
         self,
         station_id: str,
@@ -521,6 +790,8 @@ class Pipeline:
         ignore = [catalog_root]
         with contextlib.suppress(Exception):
             ignore.append(resolve_storage_dir(self.config.recording.storage_dir, data_root))
+        with contextlib.suppress(Exception):
+            ignore.append(resolve_empty_zone_dir(self.config.empty_zone_ref_dir, data_root))
         leaked = [
             path
             for path in scan_persisted_frames(data_root, ignore_roots=ignore)
@@ -590,3 +861,17 @@ def _seed_demo_catalog(catalog: ObjectCatalog) -> None:
         ok, buf = cv2.imencode(".png", image)
         if ok:
             catalog.add_reference(profile.id, buf.tobytes(), "image/png", f"kit-{angle}.png")
+
+
+def _seed_demo_empty_references(store: EmptyZoneStore, config: AppConfig) -> None:
+    from taktview.synthetic import render_frame
+
+    empty_stations = [station for station in config.stations if station.zone_type == "empty_zone"]
+    if not empty_stations:
+        return
+    frame = render_frame(0.0)
+    for station in empty_stations:
+        if store.has_reference(station.id):
+            continue
+        polygon = [(float(x), float(y)) for x, y in station.polygon]
+        store.save_image(station.id, crop_zone(frame, polygon))

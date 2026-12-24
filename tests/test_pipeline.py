@@ -62,6 +62,12 @@ def test_demo_pipeline_end_to_end(config_path: Path) -> None:
             "idle",
             "phone",
             "danger_zone_intrusion",
+            "dwell",
+            "empty_zone_alert",
+            "red",
+            "yellow",
+            "green",
+            "off",
         }
     assert "active" in seen_states
     assert "absent" in seen_states or "idle" in seen_states or "phone" in seen_states

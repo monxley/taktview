@@ -2,7 +2,7 @@
 
 Taktview is a local-first shopfloor monitor. It is built to measure workstation occupancy, idle time, and phone-in-zone events. It is not a covert employee surveillance product.
 
-## Privacy guarantees (MVP v0.1)
+## Privacy guarantees (v0.4)
 
 - `privacy_mode: true` is required. The process refuses to start with `privacy_mode: false`.
 - No face recognition, no face embeddings, no biometric templates.
@@ -43,6 +43,8 @@ Telegram tokens and webhook URLs are read from environment variables named in co
 - Login is required. Put Taktview behind HTTPS (Caddy or Nginx) when it is reachable beyond localhost.
 - `/docs`, `/redoc`, and `/openapi.json` stay disabled unless `TAKTVIEW_ENABLE_DOCS=1`.
 - Object reference photos are stored in the catalog directory. They must be pictures of the item, not people. Camera frames are still never saved unless recording is enabled.
+- Empty-zone reference snapshots are written only when an operator captures or uploads them. Paths stay under `data/empty-zone-refs` (or the configured `empty_zone_ref_dir` inside `data/`). Uploads must be JPEG or PNG and pass the same decode checks as object photos.
+- ONNX models load only after the license/SHA-256 guard accepts the sidecar manifest.
 - Recording encryption keys must be backed up. Losing `data/recording-key.bin` or `TAKTVIEW_RECORDING_KEY` makes encrypted clips unreadable.
 - Distro `ffmpeg` may include GPL encoders such as `libx264`. Those binaries are system-provided; Taktview does not bundle them.
 - `motion` backend cannot see phones.
