@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "station_id": "STATION_ID",
+  "shift_id": "SHIFT_ID",
+  "planned_production_seconds": 28800,
+  "downtime_seconds": 3600,
+  "unplanned_stop_seconds": 1800,
+  "active_seconds": 25200,
+  "availability": 0.875,
+  "failure_count": 3,
+  "mtbf_seconds": 8400,
+  "mttr_seconds": 600,
+  "shift_started_at": "2026-01-15T06:00:00Z",
+  "shift_ended_at": "2026-01-15T14:00:00Z",
+  "source": "taktview"
+}

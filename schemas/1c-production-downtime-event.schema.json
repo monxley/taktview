@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://taktview.example.invalid/schemas/1c-production-downtime-event.schema.json",
+  "title": "1C production and downtime event push",
+  "description": "Webhook payload Taktview can push to a 1C HTTP service. Placeholder identifiers only. No employee fields.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "event_type",
+    "occurred_at",
+    "station_id",
+    "shift_id",
+    "source"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "event_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "event_type": {
+      "type": "string",
+      "enum": ["production", "downtime_start", "downtime_end", "unplanned_stop"]
+    },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "station_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "shift_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "duration_seconds": { "type": "number", "minimum": 0 },
+    "reason_code": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "source": { "const": "taktview" }
+  }
+}

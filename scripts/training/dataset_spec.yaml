@@ -1,0 +1,29 @@
+# Local PPE and forklift dataset contract. No footage ships with this repository.
+# Labels describe objects and protective equipment, never identity.
+
+name: taktview-ppe-forklift
+format: coco
+license: Apache-2.0
+privacy:
+  face_recognition: false
+  biometric_templates: false
+  employee_ids: false
+  store_raw_video_by_default: false
+classes:
+  - id: 0
+    name: helmet
+    description: Rigid protective helmet visible on a person in the work zone.
+  - id: 1
+    name: safety_vest
+    description: High-visibility safety vest.
+  - id: 2
+    name: forklift
+    description: Powered industrial truck / forklift.
+splits:
+  train: data/training/ppe-forklift/train
+  val: data/training/ppe-forklift/val
+annotation: COCO instances JSON with bbox [x, y, width, height] in pixels.
+notes:
+  - Collect footage only with site approval and a written retention rule.
+  - Do not label faces, badges, or employee names.
+  - Keep images on the training workstation. Do not upload them from this scaffold.

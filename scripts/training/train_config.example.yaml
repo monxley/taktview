@@ -1,0 +1,27 @@
+# Example Pro training/export config for Jetson Orin Nano Super.
+# Copy and edit locally. No weights, accuracy numbers, or cloud upload steps.
+
+model_family: rfdetr
+variant: nano
+license: Apache-2.0
+deployment_target: jetson_orin_nano_super
+bundle_weights: false
+classes:
+  - helmet
+  - safety_vest
+  - forklift
+dataset:
+  format: coco
+  spec: scripts/training/dataset_spec.yaml
+  train_images: data/training/ppe-forklift/train
+  val_images: data/training/ppe-forklift/val
+input_size: [640, 640]
+export:
+  format: onnx
+  output_path: models/ppe-forklift.onnx
+  opset: 17
+  provider_hint: cuda
+notes:
+  - Train in a separate virtualenv. Do not add AGPL packages to the Taktview runtime.
+  - After export, copy the ONNX file locally and record its SHA-256.
+  - Do not commit .onnx, .pt, .pth, or .engine files.

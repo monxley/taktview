@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "event_id": "evt-placeholder-0001",
+  "event_type": "unplanned_stop",
+  "occurred_at": "2026-01-15T08:12:00Z",
+  "station_id": "STATION_ID",
+  "shift_id": "SHIFT_ID",
+  "duration_seconds": 180,
+  "reason_code": "UNPLANNED_STOP",
+  "source": "taktview"
+}

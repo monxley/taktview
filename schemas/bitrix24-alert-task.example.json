@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "event": "tasks.task.add",
+  "source": "taktview",
+  "station_id": "STATION_ID",
+  "alert_state": "danger_zone_intrusion",
+  "fields": {
+    "TITLE": "Taktview: danger zone intrusion at STATION_NAME",
+    "DESCRIPTION": "Anonymized zone event. Station STATION_ID. Shift SHIFT_ID. No personal identifiers.",
+    "PRIORITY": "2",
+    "TAGS": ["taktview", "station", "safety"],
+    "GROUP_ID": "BITRIX_GROUP_ID",
+    "RESPONSIBLE_ID": "BITRIX_RESPONSIBLE_ID"
+  }
+}

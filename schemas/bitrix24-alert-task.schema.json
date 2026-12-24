@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://taktview.example.invalid/schemas/bitrix24-alert-task.schema.json",
+  "title": "Bitrix24 alert and task event payload",
+  "description": "Task payload for a Bitrix24 incoming webhook. Tokens and portal hosts stay in environment variables, never in this contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event", "fields", "source"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "event": { "const": "tasks.task.add" },
+    "source": { "const": "taktview" },
+    "fields": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["TITLE", "DESCRIPTION", "PRIORITY", "TAGS"],
+      "properties": {
+        "TITLE": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "DESCRIPTION": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "PRIORITY": { "type": "string", "enum": ["0", "1", "2"] },
+        "TAGS": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "GROUP_ID": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "RESPONSIBLE_ID": { "type": "string", "minLength": 1, "maxLength": 32 }
+      }
+    },
+    "station_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "alert_state": {
+      "type": "string",
+      "enum": ["idle", "absent", "phone", "danger_zone_intrusion", "unplanned_stop"]
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://taktview.example.invalid/schemas/mes-erp-shift-oee.schema.json",
+  "title": "MES/ERP shift summary and OEE availability payload",
+  "description": "Station- or shift-level availability summary. No employee rankings or personal scores.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "station_id",
+    "shift_id",
+    "planned_production_seconds",
+    "downtime_seconds",
+    "unplanned_stop_seconds",
+    "active_seconds",
+    "availability",
+    "source"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "station_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "shift_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "planned_production_seconds": { "type": "number", "minimum": 0 },
+    "downtime_seconds": { "type": "number", "minimum": 0 },
+    "unplanned_stop_seconds": { "type": "number", "minimum": 0 },
+    "active_seconds": { "type": "number", "minimum": 0 },
+    "availability": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "failure_count": { "type": "integer", "minimum": 0 },
+    "mtbf_seconds": { "type": ["number", "null"], "minimum": 0 },
+    "mttr_seconds": { "type": ["number", "null"], "minimum": 0 },
+    "shift_started_at": { "type": "string", "format": "date-time" },
+    "shift_ended_at": { "type": "string", "format": "date-time" },
+    "source": { "const": "taktview" }
+  }
+}
