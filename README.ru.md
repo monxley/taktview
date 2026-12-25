@@ -209,6 +209,184 @@ pytest
 
 СИЗ, падения, погрузчики и модели дефектов, обученные на заводе, могут появиться позже. Ядро Apache-2.0 остаётся local-first.
 
+## Реальные примеры использования
+
+Снято на встроенной синтетической демо-камере (`source: synthetic`) на `127.0.0.1`. `/metrics` и JSON API требуют сессию или bearer-токен, поэтому сначала войдите. Пароль администратора — тот, который вы задали после установки, либо `TAKTVIEW_ADMIN_PASS`, если вы его передали.
+
+```sh
+export TAKTVIEW_CONFIG=$PWD/config.yaml
+taktview    # дашборд на http://127.0.0.1:8000
+
+curl -s -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"username":"AdminTakt","password":"<YOUR_ADMIN_PASSWORD>"}' \
+  http://127.0.0.1:8000/api/auth/login
+# {"ok":true,"must_change_password":false}
+```
+
+Для сборщика метрик задайте `TAKTVIEW_API_TOKEN=<YOUR_TOKEN>` до запуска сервера и отправляйте `Authorization: Bearer <YOUR_TOKEN>` вместо cookie.
+
+### 1. STFT-такт по оптическому потоку в ROI рабочего места
+
+`config.yaml` (значения по умолчанию из `config.example.yaml`):
+
+```yaml
+spectral_takt:
+  enabled: true
+  flow_mode: dense
+  window: 256
+  min_hz: 0.04
+  max_hz: 1.5
+  micro_stoppage_s: 1.5
+  phase_tolerance: 0.35
+```
+
+ROI — это полигоны рабочих мест (`zone_type: workstation`). Когда окно заполнилось:
+
+```sh
+curl -s -b cookies.txt http://127.0.0.1:8000/api/spectral-takt
+```
+
+```json
+{
+  "enabled": true,
+  "stations": [
+    {
+      "station_id": "station-a",
+      "kinetic_energy": 0.14916326105594635,
+      "spectral_takt_s": 16.100427601797374,
+      "peak_hz": 0.06211015165139867,
+      "micro_stoppage": false,
+      "phase_anomaly": true,
+      "samples": 256,
+      "last_peak_interval_s": 8.073853405580774
+    },
+    {
+      "station_id": "station-b",
+      "kinetic_energy": 0.19002960622310638,
+      "spectral_takt_s": 15.759681681274857,
+      "peak_hz": 0.06345305826755165,
+      "micro_stoppage": false,
+      "phase_anomaly": true,
+      "samples": 256,
+      "last_peak_interval_s": 8.073853405580774
+    }
+  ]
+}
+```
+
+### 2. Выгрузить сводки смены с (ε, δ)-дифференциальной приватностью
+
+Дифференциальная приватность по умолчанию выключена. Включите её до того, как сводки покинут ячейку:
+
+```yaml
+differential_privacy:
+  enabled: true
+  mechanism: gaussian
+  epsilon: 1.0
+  delta: 1.0e-5
+  duration_sensitivity: 3600.0
+  budget_epsilon: 8.0
+
+audit_chain:
+  enabled: true
+  path: ""
+```
+
+```sh
+curl -s -b cookies.txt http://127.0.0.1:8000/api/export/aggregates
+```
+
+Числовые поля в выгрузке зашумлены, поэтому с дашбордом они не совпадут. Блоки приватности и аудита из этого ответа:
+
+```json
+{
+  "differential_privacy": {
+    "enabled": true,
+    "mechanism": "gaussian",
+    "epsilon": 1.0,
+    "delta": 1e-05,
+    "spent_epsilon": 3.0,
+    "remaining_epsilon": 5.0
+  },
+  "audit": {
+    "index": 1,
+    "record_hash": "520bd171f3a14a1bb174a5d0ffbe17dac9c9922679a5acd21301060ece511133",
+    "merkle_root": "e1f6e32b03530596dd9562b0ac7b887ecfcccf0ff0870b465d94fc624abc34a4",
+    "algorithm": "blake3"
+  }
+}
+```
+
+```sh
+curl -s -b cookies.txt http://127.0.0.1:8000/api/shift-report
+```
+
+```json
+"differential_privacy": {
+  "enabled": true,
+  "mechanism": "gaussian",
+  "epsilon": 1.0,
+  "delta": 1e-05,
+  "spent_epsilon": 2.0,
+  "remaining_epsilon": 6.0
+}
+```
+
+Каждая выгрузка тратит `epsilon` из `budget_epsilon`.
+
+### 3. Проверить BLAKE3 Merkle-журнал аудита
+
+Каждая выгруженная пачка сводок добавляет одну запись в `data/audit-chain.jsonl`:
+
+```json
+{"index":0,"timestamp":"2026-12-25T19:20:07.150961+00:00","prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","payload_hash":"18a3bda9b225af55bb37c41c07d9ffb802ca9bd7c896e09590d0113948b67d03","merkle_root":"18a3bda9b225af55bb37c41c07d9ffb802ca9bd7c896e09590d0113948b67d03","record_hash":"e330a34df67c4b514b6898164dbf2c9409e063dd4b8b3ac6f1925edb4e3a32fa","algorithm":"blake3","kind":"aggregates"}
+```
+
+```sh
+taktview verify-chain --path data/audit-chain.jsonl
+```
+
+```json
+{
+  "algorithm": "blake3",
+  "error": null,
+  "head": "520bd171f3a14a1bb174a5d0ffbe17dac9c9922679a5acd21301060ece511133",
+  "length": 2,
+  "ok": true
+}
+```
+
+Код выхода `0`. После правки одной записи:
+
+```json
+{
+  "algorithm": "blake3",
+  "error": "record hash mismatch at index 1",
+  "head": "e330a34df67c4b514b6898164dbf2c9409e063dd4b8b3ac6f1925edb4e3a32fa",
+  "length": 2,
+  "ok": false
+}
+```
+
+Код выхода `1`.
+
+### 4. Снять Prometheus /metrics
+
+```sh
+curl -s -b cookies.txt http://127.0.0.1:8000/metrics | grep -E '^taktview_(spectral_takt_seconds|audit_chain_length|privacy_budget_remaining|camera_fps)'
+```
+
+```text
+taktview_camera_fps{camera_id="cam-demo"} 3.8321502625975072
+taktview_spectral_takt_seconds{station_id="station-a"} 15.688100750480992
+taktview_spectral_takt_seconds{station_id="station-b"} 16.002647828149335
+taktview_audit_chain_length 2.0
+taktview_privacy_budget_remaining 5.0
+```
+
+Без сессии или bearer-токена эндпоинт отвечает `401`. Та же операционная картина доступна в JSON по `/api/telemetry` и `/metrics.json`.
+
+
 ## Лицензия
 
 Apache License 2.0. См. [LICENSE](LICENSE).
