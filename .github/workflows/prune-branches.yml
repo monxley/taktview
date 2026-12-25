@@ -1,0 +1,51 @@
+name: prune-branches
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete verified merged branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          branches=(
+          "cursor/add-security-skills|fd355026241bad33494ccf880991447596bded03"
+          "cursor/catalog-consent-collector-a45b|fbc813fcf63504ba44f33ebfa887ade23f3b6e08"
+          "cursor/optical-flow-dp-merkle-1a09|c97fcaff0c5ff1c4597757ca0a23b5e2f2f52e1d"
+          "cursor/pro-oee-schemas-pilot-300e|3bb41275bf3e3ea38a2afe3b3dbd1845728aa176"
+          "cursor/readme-ru-switcher-c93a|406c65ccd236fa33101ab4faf4283ce795b16fe7"
+          "cursor/readme-v0.4.0-071f|f87abfac3054df1db920fc1a7f1540b0138c7f11"
+          "cursor/security-bind-ci-perms-8c96|6d2f19f1060aadafdc121d503d0f52e4894bb783"
+          "cursor/taktview-mvp-v0.1-7efc|11b99f57ebb25bd16056f96e5a2ca22bc3976134"
+          "cursor/taktview-v0.3-recording-0bd2|92a8ce5b0cab3a4343c01f9cc5f3848cb3b062cb"
+          "cursor/taktview-v04-1e37|94d1f57bbbe0c9a8abf87ace9a2dffe47aac412f"
+          )
+          fail=0
+          for entry in "${branches[@]}"; do
+            b="${entry%%|*}"
+            expected="${entry##*|}"
+            if [ "$b" = "main" ]; then continue; fi
+            current="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${b}" --jq .object.sha 2>/dev/null || true)"
+            if [ -z "$current" ]; then
+              echo "MISSING $b"
+              continue
+            fi
+            if [ "$current" != "$expected" ]; then
+              echo "SKIP $b tip moved: $current != $expected"
+              continue
+            fi
+            if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${b}"; then
+              echo "DELETED $b"
+            else
+              echo "FAILED $b"
+              fail=1
+            fi
+          done
+          exit "$fail"
