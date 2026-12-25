@@ -4,6 +4,8 @@
 
 Taktview watches workstations for occupancy, idle time, completed kits, takt time, and danger-zone entry. It stays on your machine. Camera video is not saved unless you explicitly enable optional recording.
 
+Package version: **0.4.0**.
+
 ![Taktview Demo](docs/taktview-demo.gif)
 
 Full walkthrough: [docs/taktview-demo.mp4](docs/taktview-demo.mp4)
@@ -40,6 +42,8 @@ Every install gets its own random first password. There is no shared default pas
 
 If Docker is missing, `./install.sh --local` uses a Python environment instead.
 
+Local Python runs bind to `127.0.0.1` by default. The Docker image sets `TAKTVIEW_HOST=0.0.0.0` so published container ports stay reachable; put a TLS reverse proxy in front of that bind when the UI leaves the host.
+
 ## Privacy by design
 
 - No face recognition and no biometric storage.
@@ -64,10 +68,11 @@ Recording is opt-in. Leave it off unless a site needs retained clips.
 - Login is required for the dashboard, camera previews, setup, uploads, CSV export, and `/metrics`.
 - `/api/health` only returns `{"status":"ok"}`.
 - Local runs bind to `127.0.0.1` by default (`TAKTVIEW_HOST`). The Docker image sets `TAKTVIEW_HOST=0.0.0.0` so published container ports still work.
-- Use HTTPS through a reverse proxy such as Caddy or Nginx when you open Taktview from anywhere other than `localhost`. A non-loopback bind serves plaintext HTTP; a TLS reverse proxy is required to protect admin credentials and session cookies.
+- Use HTTPS through a reverse proxy such as Caddy or Nginx when you open Taktview from anywhere other than `localhost`. A non-loopback bind (`0.0.0.0`, `::`, or a LAN IP) serves plaintext HTTP and logs a warning; a TLS reverse proxy is required to protect admin credentials and session cookies.
 - Optional automation token: set `TAKTVIEW_API_TOKEN` and send `Authorization: Bearer ...`.
 - Headless deploys can set `TAKTVIEW_ADMIN_USER` and `TAKTVIEW_ADMIN_PASS`. If those are set before first boot, the generated password file is not used.
 - Camera passwords are stored in `data/camera-secrets.json` with mode `0600` and are never returned by the API.
+- GitHub Actions CI sets top-level `permissions: contents: read`.
 - See [SECURITY.md](SECURITY.md).
 
 ## How It Works Without Live Training Data
@@ -78,7 +83,7 @@ Out of the box, the demo stream and mock detector need no custom training footag
 
 Box and kit counting works from uploaded reference photos of the object, from one or more angles. The default matcher is the implemented OpenCV descriptor matcher (ORB features, HSV color, aspect ratio, and template check). An optional ONNX embedding slot exists for an operator-supplied Apache-2.0 encoder; no encoder weights ship with this repository.
 
-v0.4 adds dwell timers, an HSV stack-light detector, and an empty-zone baseline check. Those features use geometry, color, and operator-captured references. They do not need plant-specific training data. Real camera and stack-light validation on a live line is still pending.
+v0.4.0 adds dwell timers, an HSV stack-light detector, and an empty-zone baseline check. Those features use geometry, color, and operator-captured references. They do not need plant-specific training data. Real camera and stack-light validation on a live line is still pending.
 
 ## What you get
 
@@ -94,6 +99,26 @@ v0.4 adds dwell timers, an HSV stack-light detector, and an empty-zone baseline 
 - Model license and SHA-256 guard before any ONNX load
 - CSV export and Prometheus metrics
 - Optional recordings tab with privacy banner, retention, and clip list
+
+## Station OEE, webhook schemas, and pilot runbook
+
+`src/taktview/oee.py` is a pure station/shift availability calculator: planned production time, downtime, unplanned stops, active time, availability, MTBF/MTTR, and shift aggregation. Zero planned time returns `null` availability. Metrics stay at station or shift level. The helper is not wired into the live dashboard.
+
+JSON Schema Draft 2020-12 webhook contracts and placeholder examples live under `schemas/` for 1C production/downtime events, Bitrix24 alert/task payloads, and MES/ERP shift OEE summaries. Details: [docs/integrations.md](docs/integrations.md). This repository ships the contracts; 1C / Bitrix24 / MES connectors remain optional paid extras.
+
+[docs/pilot-runbook.md](docs/pilot-runbook.md) is a 30-day continuous pilot checklist for one production zone on an N100 or Jetson Orin Nano Super: install checks, uptime tracking, shop-master false-positive sign-off, a 152-FZ privacy checklist, and a blank acceptance-act template. It does not quote live plant measurements.
+
+`scripts/training/` is a local license/config gate for optional PPE (`helmet`, `safety_vest`) and `forklift` exports. It does not train a network, download weights, or upload data.
+
+## Embedding catalog and consent-gated collector
+
+`taktview.part_catalog` is a standalone embedding catalog, separate from the photo catalog in `taktview.catalog`. `EmbeddingMatcher` enrolls L2-normalized vectors per SKU and matches with cosine similarity. `OnnxEmbeddingBackend` loads an operator-supplied DINOv2- or MobileNet-style ONNX file; no encoder weights ship here.
+
+`LocalDatasetCollector` stays off until an operator sets both `enabled=True` and `acknowledged_local_only=True`. Writes stay on a local directory, reject remote URLs, and store neutral JSONL metadata. Evaluate a labeled 20–50 cycle manifest with `scripts/eval_catalog.py`. Details: [docs/catalog.md](docs/catalog.md). This catalog is a library in the tree; it is not wired into the live dashboard.
+
+## Cursor security skills
+
+`.cursor/skills/` vendors 16 documentation-only security audit skills (117 markdown, license, and query files). They are review aids for contributors.
 
 ## Screenshots
 
@@ -117,6 +142,7 @@ The Apache-2.0 core is free to run on-prem:
 - Basic workstation and danger zones
 - Web UI, SQLite, CSV, Prometheus
 - Telegram / webhook alerts
+- Station/shift OEE availability helpers, webhook JSON schemas, and the 30-day pilot runbook
 
 Optional paid on-prem plugins and turnkey boxes can add 1C / MES / ERP / Bitrix24 connectors, multi-shop OEE, SSO / RBAC, custom model training, and SLA support. Those extras are not part of this repository.
 
@@ -135,6 +161,8 @@ ruff format --check src tests
 mypy src/taktview
 pytest
 ```
+
+Verified on this revision: `ruff check src tests`, `ruff format --check src tests`, and `mypy src/taktview` passed. Local `pytest` with `ffmpeg` available reported **181 passed, 0 skipped**. The GitHub Actions `python` job reported **180 passed, 1 skipped** because `tests/test_recording.py::test_mock_continuous_recording_and_encrypted_download` skips when `ffmpeg` is absent.
 
 ## Hardware
 
