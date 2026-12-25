@@ -121,7 +121,21 @@ taktview verify-chain --path data/audit-chain.jsonl
 
 BLAKE3 is used through the optional `blake3` package or the bundled pure-Python implementation. SHA-256 remains a last-resort fallback.
 
-Edge appliance notes, including a systemd unit with a read-only root filesystem and watchdog restart, are in [docs/edge-appliance.md](docs/edge-appliance.md).
+### RAM ring buffer and debug preview
+
+Each camera keeps its most recent frames in a fixed-capacity RAM ring buffer (`edge.ring_buffer_frames`, default `8`). The buffer never writes frames to disk. On-demand previews are served from that ring. Set `edge.debug_preview_blur: true` to Gaussian-blur the preview in memory (`edge.debug_preview_blur_ksize`, default `21`) before it is shown; the blur is optional and off by default.
+
+### Telemetry
+
+Authenticated endpoints:
+
+- `GET /metrics` — Prometheus text exposition, including frames held in RAM, remaining privacy budget, and audit-chain length.
+- `GET /api/telemetry` and `GET /metrics.json` — the same operational picture as JSON: spectral takt, RAM ring occupancy, differential-privacy budget, and audit-chain verification.
+- `GET /api/spectral-takt` — recovered takt, micro-stoppage, and cycle-phase flags per workstation.
+
+### Edge appliance
+
+`deploy/taktview.service` is a systemd unit for a shopfloor box: unprivileged `taktview` user, `ProtectSystem=strict` so the OS root stays read-only, writes only under `/var/lib/taktview`, `Restart=on-failure`, and `WatchdogSec=30`. The application tree lives in `/opt/taktview`. Details, including a read-only rootfs checklist, are in [docs/edge-appliance.md](docs/edge-appliance.md).
 
 ## Station OEE, webhook schemas, and pilot runbook
 

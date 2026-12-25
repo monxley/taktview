@@ -121,7 +121,21 @@ taktview verify-chain --path data/audit-chain.jsonl
 
 BLAKE3 берётся из опционального пакета `blake3` или из встроенной реализации на чистом Python. SHA-256 остаётся запасным вариантом.
 
-Заметки по edge-appliance, включая unit systemd с read-only корнем и watchdog, — в [docs/edge-appliance.md](docs/edge-appliance.md).
+### Кольцевой буфер в RAM и отладочное превью
+
+Каждая камера держит последние кадры в кольцевом буфере фиксированной ёмкости в RAM (`edge.ring_buffer_frames`, по умолчанию `8`). Буфер никогда не пишет кадры на диск. Превью по запросу отдаются из этого кольца. `edge.debug_preview_blur: true` размывает превью гауссовым фильтром в памяти (`edge.debug_preview_blur_ksize`, по умолчанию `21`) до показа; размытие опционально и по умолчанию выключено.
+
+### Телеметрия
+
+Эндпоинты требуют аутентификации:
+
+- `GET /metrics` — текстовая выдача Prometheus, включая число кадров в RAM, остаток privacy-бюджета и длину журнала аудита.
+- `GET /api/telemetry` и `GET /metrics.json` — та же операционная картина в JSON: спектральный такт, заполненность кольца в RAM, бюджет дифференциальной приватности и проверка журнала аудита.
+- `GET /api/spectral-takt` — восстановленный такт, микропростои и флаги фазы цикла по каждому рабочему месту.
+
+### Edge-appliance
+
+`deploy/taktview.service` — unit systemd для цехового устройства: непривилегированный пользователь `taktview`, `ProtectSystem=strict`, чтобы корень ОС оставался только для чтения, запись только в `/var/lib/taktview`, `Restart=on-failure` и `WatchdogSec=30`. Дерево приложения лежит в `/opt/taktview`. Подробности, включая чеклист read-only rootfs, — в [docs/edge-appliance.md](docs/edge-appliance.md).
 
 ## OEE станции, схемы webhook и регламент пилота
 
