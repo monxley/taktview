@@ -1,3 +1,5 @@
+**English** · [Русский](README.ru.md)
+
 # Taktview
 
 **So simple even a 5-year-old can set it up.**
