@@ -35,7 +35,9 @@ from taktview.models import CameraHealth, Detection, StationObservation, Station
 from taktview.privacy import ensure_privacy_mode, scan_persisted_frames
 from taktview.recording.paths import resolve_storage_dir
 from taktview.recording.service import RecordingService
+from taktview.ring_buffer import FrameRingBuffer
 from taktview.secrets import CameraSecrets
+from taktview.spectral_takt import SpectralTaktAnalyzer
 from taktview.stack_light import StackLightTracker
 from taktview.state_machine import StationStateMachine
 from taktview.storage import EventStore, make_event
@@ -71,9 +73,13 @@ class Pipeline:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._frames: dict[str, np.ndarray] = {}
+        self._rings: dict[str, FrameRingBuffer] = {
+            camera.id: FrameRingBuffer(config.edge.ring_buffer_frames) for camera in config.cameras
+        }
         self._detections: dict[str, list[Detection]] = {}
         self._centroids: dict[str, tuple[float, float]] = {}
         self._centroid_at: dict[str, float] = {}
+        self.spectral: dict[str, SpectralTaktAnalyzer] = self._build_spectral(config)
         self.started_at = time.time()
         self.last_tick_at: float | None = None
         self.detector_error: str | None = None
@@ -165,6 +171,26 @@ class Pipeline:
         if autostart:
             self.start()
 
+    def _build_spectral(self, config: AppConfig) -> dict[str, SpectralTaktAnalyzer]:
+        analyzers: dict[str, SpectralTaktAnalyzer] = {}
+        cameras = {camera.id: camera for camera in config.cameras}
+        for station in config.stations:
+            if station.zone_type != "workstation":
+                continue
+            camera = cameras.get(station.camera_id)
+            sample_hz = camera.sample_fps if camera is not None else 4.0
+            analyzers[station.id] = SpectralTaktAnalyzer(
+                station.id,
+                sample_hz=sample_hz,
+                window=config.spectral_takt.window,
+                flow_mode=config.spectral_takt.flow_mode,
+                min_hz=config.spectral_takt.min_hz,
+                max_hz=config.spectral_takt.max_hz,
+                micro_stoppage_s=config.spectral_takt.micro_stoppage_s,
+                phase_tolerance=config.spectral_takt.phase_tolerance,
+            )
+        return analyzers
+
     def elapsed(self) -> float:
         return max(0.0, self._clock() - self._origin)
 
@@ -206,10 +232,17 @@ class Pipeline:
             self.metrics.observe_inference(time.perf_counter() - t0)
             with self._lock:
                 self._frames[camera.id] = frame
+                ring = self._rings.setdefault(
+                    camera.id, FrameRingBuffer(self.config.edge.ring_buffer_frames)
+                )
+                ring.push(now, frame)
+                self.metrics.set_frames_in_ram(camera.id, len(ring))
                 self._detections[camera.id] = detections
             for station in stations:
                 if station.camera_id != camera.id:
                     continue
+                if station.zone_type == "workstation" and self.config.spectral_takt.enabled:
+                    self._update_spectral(station, frame, now)
                 if station.zone_type == "danger_zone":
                     self._update_danger_zone(station, detections, now)
                     continue
@@ -232,7 +265,15 @@ class Pipeline:
         import cv2
 
         with self._lock:
-            frame = self._frames.get(camera_id)
+            ring = self._rings.get(camera_id)
+            frame = None
+            if ring is not None:
+                frame = ring.preview(
+                    blur=self.config.edge.debug_preview_blur,
+                    ksize=self.config.edge.debug_preview_blur_ksize,
+                )
+            if frame is None:
+                frame = self._frames.get(camera_id)
             if frame is None:
                 return None
             ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
@@ -332,6 +373,8 @@ class Pipeline:
                 continue
             machine = machines[station.id]
             obs = machine.last_observation
+            spectral = self.spectral.get(station.id)
+            snap = spectral.last_snapshot if spectral is not None else None
             result.append(
                 StationStatus(
                     station_id=station.id,
@@ -346,6 +389,10 @@ class Pipeline:
                     zone_type="workstation",
                     takt_s=takt_s,
                     last_cycle_s=last_cycle_s,
+                    spectral_takt_s=None if snap is None else snap.spectral_takt_s,
+                    kinetic_energy=None if snap is None else snap.kinetic_energy,
+                    micro_stoppage=None if snap is None else snap.micro_stoppage,
+                    phase_anomaly=None if snap is None else snap.phase_anomaly,
                 )
             )
         return result
@@ -398,6 +445,10 @@ class Pipeline:
             )
             for camera in config.cameras
         }
+        self._rings = {
+            camera.id: FrameRingBuffer(config.edge.ring_buffer_frames) for camera in config.cameras
+        }
+        self.spectral = self._build_spectral(config)
         station_ids = [
             station.id
             for station in config.stations
@@ -473,6 +524,26 @@ class Pipeline:
                 self._centroids.pop(stale, None)
                 self._centroid_at.pop(stale, None)
                 self.trackers.pop(stale, None)
+                self.spectral.pop(stale, None)
+            cameras = {camera.id: camera for camera in self.config.cameras}
+            for station in stations:
+                if station.zone_type != "workstation":
+                    self.spectral.pop(station.id, None)
+                    continue
+                if station.id not in self.spectral:
+                    camera = cameras.get(station.camera_id)
+                    sample_hz = camera.sample_fps if camera is not None else 4.0
+                    spectral_cfg = self.config.spectral_takt
+                    self.spectral[station.id] = SpectralTaktAnalyzer(
+                        station.id,
+                        sample_hz=sample_hz,
+                        window=spectral_cfg.window,
+                        flow_mode=spectral_cfg.flow_mode,
+                        min_hz=spectral_cfg.min_hz,
+                        max_hz=spectral_cfg.max_hz,
+                        micro_stoppage_s=spectral_cfg.micro_stoppage_s,
+                        phase_tolerance=spectral_cfg.phase_tolerance,
+                    )
             for station in stations:
                 if station.id not in self.trackers:
                     cfg = self.config.object_counter
@@ -536,6 +607,8 @@ class Pipeline:
             "detector_error": self.detector_error,
             "cameras": [c.__dict__ for c in cameras],
             "uptime_s": round(time.time() - self.started_at, 1),
+            "spectral_takt": self.spectral_payload(),
+            "frames_in_ram": {camera_id: len(ring) for camera_id, ring in self._rings.items()},
             "recording": (
                 self.recording.status_payload()
                 if self.recording is not None
@@ -559,6 +632,35 @@ class Pipeline:
         if isinstance(source, str) and source.strip().lower() in {"synthetic", "demo"}:
             return SyntheticHandle(self.elapsed)
         return default_open_capture(source)
+
+    def spectral_payload(self) -> dict[str, Any]:
+        stations = []
+        for station_id, analyzer in self.spectral.items():
+            snap = analyzer.last_snapshot
+            stations.append(
+                {
+                    "station_id": station_id,
+                    "kinetic_energy": snap.kinetic_energy,
+                    "spectral_takt_s": snap.spectral_takt_s,
+                    "peak_hz": snap.peak_hz,
+                    "micro_stoppage": snap.micro_stoppage,
+                    "phase_anomaly": snap.phase_anomaly,
+                    "samples": snap.samples,
+                    "last_peak_interval_s": snap.last_peak_interval_s,
+                }
+            )
+        return {"enabled": self.config.spectral_takt.enabled, "stations": stations}
+
+    def _update_spectral(self, station: StationConfig, frame: np.ndarray, now: float) -> None:
+        analyzer = self.spectral.get(station.id)
+        if analyzer is None:
+            return
+        polygon = [(float(x), float(y)) for x, y in station.polygon]
+        snap = analyzer.observe_frame(frame, polygon, now)
+        self.metrics.set_kinetic_energy(station.id, snap.kinetic_energy)
+        self.metrics.set_spectral_takt_seconds(station.id, snap.spectral_takt_s)
+        self.metrics.set_micro_stoppage(station.id, snap.micro_stoppage)
+        self.metrics.set_phase_anomaly(station.id, snap.phase_anomaly)
 
     def _update_station(
         self, station: StationConfig, detections: list[Detection], now: float

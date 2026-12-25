@@ -29,6 +29,7 @@ from taktview.accounts import (
     initial_admin_path,
 )
 from taktview.alerts import AlertDispatcher
+from taktview.audit_chain import AuditChain, default_chain_path
 from taktview.auth import (
     configured_token,
     cookie_secure,
@@ -47,6 +48,12 @@ from taktview.config import (
     load_config,
     redact_source,
     save_config,
+)
+from taktview.dp import (
+    DifferentialPrivacy,
+    PrivacyAccountant,
+    PrivacyBudgetExceeded,
+    wrap_private_export,
 )
 from taktview.empty_zone import EmptyZoneError, validate_station_id
 from taktview.metrics import Metrics
@@ -171,6 +178,30 @@ def create_app(
         alerts = AlertDispatcher(app_config.alerts, clock=time.monotonic)
         recording_store = RecordingStore(app_config.database_path)
         recording = RecordingService(app_config, recording_store, metrics, autostart=autostart)
+        dp_cfg = app_config.differential_privacy
+        query_slots = max(1, int(round(dp_cfg.budget_epsilon / dp_cfg.epsilon)))
+        accountant = PrivacyAccountant(
+            epsilon=dp_cfg.budget_epsilon,
+            delta=(dp_cfg.delta * query_slots) if dp_cfg.mechanism == "gaussian" else 0.0,
+        )
+        dp_engine = DifferentialPrivacy(
+            epsilon=dp_cfg.epsilon,
+            delta=dp_cfg.delta if dp_cfg.delta > 0 else 1e-5,
+            mechanism=dp_cfg.mechanism,
+            duration_sensitivity=dp_cfg.duration_sensitivity,
+            seed=dp_cfg.seed,
+            accountant=accountant,
+        )
+        metrics.set_privacy_budget_remaining(accountant.remaining_epsilon())
+        audit_path = (
+            Path(app_config.audit_chain.path)
+            if app_config.audit_chain.path
+            else default_chain_path(app_config.database_path)
+        )
+        if not audit_path.is_absolute():
+            audit_path = Path(app_config.database_path).expanduser().resolve().parent / audit_path
+        audit_chain = AuditChain(audit_path)
+        metrics.set_audit_chain_length(len(audit_chain))
         runtime = pipeline or Pipeline(
             app_config,
             store,
@@ -195,6 +226,8 @@ def create_app(
         app.state.pipeline = runtime
         app.state.recording = recording
         app.state.recording_store = recording_store
+        app.state.dp = dp_engine
+        app.state.audit_chain = audit_chain
         try:
             yield
         finally:
@@ -206,7 +239,7 @@ def create_app(
     enable_docs = docs_enabled()
     app = FastAPI(
         title="Taktview",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,
@@ -234,7 +267,13 @@ def create_app(
         username = accounts.session_username(session_token)
         if not bearer_ok and not username:
             denied: Response
-            if path.startswith("/api/") or path in {"/metrics", "/docs", "/redoc", "/openapi.json"}:
+            if path.startswith("/api/") or path in {
+                "/metrics",
+                "/metrics.json",
+                "/docs",
+                "/redoc",
+                "/openapi.json",
+            }:
                 denied = JSONResponse(status_code=401, content={"detail": "Please log in."})
             else:
                 denied = RedirectResponse("/login", status_code=303)
@@ -245,7 +284,7 @@ def create_app(
             and not path_allows_password_change(path)
         ):
             blocked: Response
-            if path.startswith("/api/") or path == "/metrics":
+            if path.startswith("/api/") or path in {"/metrics", "/metrics.json"}:
                 blocked = JSONResponse(
                     status_code=403,
                     content={"detail": "Please set your own password first."},
@@ -375,10 +414,11 @@ def create_app(
     def stations(request: Request) -> dict[str, Any]:
         runtime: Pipeline = request.app.state.pipeline
         statuses = runtime.station_statuses()
+        summary = request.app.state.store.summary([s.station_id for s in statuses])
         return {
             "privacy_mode": runtime.config.privacy_mode,
             "stations": [status.__dict__ for status in statuses],
-            "summary": request.app.state.store.summary([s.station_id for s in statuses]),
+            "summary": _maybe_private(request, summary, chain=False),
         }
 
     @app.get("/api/events")
@@ -395,10 +435,81 @@ def create_app(
             headers={"Content-Disposition": "attachment; filename=taktview-events.csv"},
         )
 
+    def _maybe_private(request: Request, payload: dict[str, Any], *, chain: bool) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        enabled = runtime.config.differential_privacy.enabled
+        engine: DifferentialPrivacy = request.app.state.dp
+        try:
+            body = wrap_private_export(payload, engine, enabled=enabled)
+        except PrivacyBudgetExceeded as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        if engine.accountant is not None:
+            request.app.state.metrics.set_privacy_budget_remaining(
+                engine.accountant.remaining_epsilon()
+            )
+        if chain and runtime.config.audit_chain.enabled:
+            record = request.app.state.audit_chain.append_batch(body, kind="aggregates")
+            request.app.state.metrics.set_audit_chain_length(len(request.app.state.audit_chain))
+            body = dict(body)
+            body["audit"] = {
+                "index": record.index,
+                "record_hash": record.record_hash,
+                "merkle_root": record.merkle_root,
+                "algorithm": record.algorithm,
+            }
+        return body
+
     @app.get("/api/summary")
     def summary(request: Request) -> dict[str, Any]:
         payload: dict[str, Any] = request.app.state.store.summary()
-        return payload
+        return _maybe_private(request, payload, chain=False)
+
+    @app.get("/api/export/aggregates")
+    def export_aggregates(request: Request) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        payload = {
+            "summary": request.app.state.store.summary(),
+            "dwell": dwell_summary(request.app.state.store),
+            "spectral_takt": runtime.spectral_payload(),
+        }
+        return _maybe_private(request, payload, chain=True)
+
+    @app.get("/api/spectral-takt")
+    def spectral_takt(request: Request) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        return runtime.spectral_payload()
+
+    @app.get("/api/telemetry")
+    def telemetry(request: Request) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        chain: AuditChain = request.app.state.audit_chain
+        engine: DifferentialPrivacy = request.app.state.dp
+        verified = chain.verify()
+        return {
+            "privacy_mode": runtime.config.privacy_mode,
+            "recording_enabled": runtime.config.recording.enabled,
+            "frames_on_disk": False,
+            "frames_in_ram": runtime.health_payload().get("frames_in_ram", {}),
+            "spectral_takt": runtime.spectral_payload(),
+            "differential_privacy": {
+                "enabled": runtime.config.differential_privacy.enabled,
+                "mechanism": engine.mechanism,
+                "epsilon": engine.epsilon,
+                "delta": engine.delta,
+                "remaining_epsilon": (
+                    None if engine.accountant is None else engine.accountant.remaining_epsilon()
+                ),
+            },
+            "audit_chain": verified.to_dict(),
+            "edge": {
+                "ring_buffer_frames": runtime.config.edge.ring_buffer_frames,
+                "debug_preview_blur": runtime.config.edge.debug_preview_blur,
+            },
+        }
+
+    @app.get("/metrics.json")
+    def metrics_json(request: Request) -> dict[str, Any]:
+        return telemetry(request)
 
     @app.get("/api/dwell")
     def dwell_status(request: Request) -> dict[str, Any]:
@@ -412,7 +523,7 @@ def create_app(
 
     @app.get("/api/shift-report")
     def shift_report(request: Request) -> dict[str, Any]:
-        return dwell_summary(request.app.state.store)
+        return _maybe_private(request, dwell_summary(request.app.state.store), chain=False)
 
     @app.get("/api/shift-report.csv")
     def shift_report_csv_route(request: Request) -> Response:

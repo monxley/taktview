@@ -11,6 +11,9 @@ from tests.authutil import csrf_headers, login
 PROTECTED = [
     "/",
     "/metrics",
+    "/metrics.json",
+    "/api/telemetry",
+    "/api/export/aggregates",
     "/docs",
     "/openapi.json",
     "/api/status",

@@ -112,10 +112,59 @@ class Metrics:
             ["station_id"],
             registry=self.registry,
         )
+        self.kinetic_energy = Gauge(
+            "taktview_kinetic_energy",
+            "Scalar optical-flow kinetic energy inside the workstation ROI",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.spectral_takt_seconds = Gauge(
+            "taktview_spectral_takt_seconds",
+            "STFT fundamental takt-time harmonic in seconds",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.micro_stoppage = Gauge(
+            "taktview_micro_stoppage",
+            "1 if a kinetic-energy micro-stoppage is currently detected",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.phase_anomaly = Gauge(
+            "taktview_cycle_phase_anomaly",
+            "1 if the latest cycle interval disagrees with the spectral takt",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.micro_stoppages_total = Counter(
+            "taktview_micro_stoppages_total",
+            "Rising-edge count of kinetic-energy micro-stoppages",
+            ["station_id"],
+            registry=self.registry,
+        )
+        self.audit_chain_length = Gauge(
+            "taktview_audit_chain_length",
+            "Number of Merkle audit-chain records",
+            registry=self.registry,
+        )
+        self.privacy_budget_remaining = Gauge(
+            "taktview_privacy_budget_remaining",
+            "Remaining differential-privacy epsilon budget",
+            registry=self.registry,
+        )
+        self.frames_in_ram = Gauge(
+            "taktview_frames_in_ram",
+            "Frames currently held in the in-memory ring buffer",
+            ["camera_id"],
+            registry=self.registry,
+        )
         self.recording_active.set(0)
         self.recordings_count.set(0)
+        self.audit_chain_length.set(0)
+        self.privacy_budget_remaining.set(0)
         self._seen_errors: dict[str, int] = {}
         self._seen_reconnects: dict[str, int] = {}
+        self._micro_stoppage_on: dict[str, bool] = {}
 
     def set_station_state(self, station_id: str, state: StationState) -> None:
         for candidate in STATION_STATES:
@@ -177,6 +226,33 @@ class Metrics:
 
     def add_empty_zone_alert(self, station_id: str) -> None:
         self.empty_zone_alerts.labels(station_id=station_id).inc()
+
+    def set_kinetic_energy(self, station_id: str, energy: float) -> None:
+        self.kinetic_energy.labels(station_id=station_id).set(max(0.0, energy))
+
+    def set_spectral_takt_seconds(self, station_id: str, takt_s: float | None) -> None:
+        if takt_s is None:
+            return
+        self.spectral_takt_seconds.labels(station_id=station_id).set(takt_s)
+
+    def set_micro_stoppage(self, station_id: str, active: bool) -> None:
+        self.micro_stoppage.labels(station_id=station_id).set(1.0 if active else 0.0)
+        previous = self._micro_stoppage_on.get(station_id, False)
+        if active and not previous:
+            self.micro_stoppages_total.labels(station_id=station_id).inc()
+        self._micro_stoppage_on[station_id] = active
+
+    def set_phase_anomaly(self, station_id: str, active: bool) -> None:
+        self.phase_anomaly.labels(station_id=station_id).set(1.0 if active else 0.0)
+
+    def set_audit_chain_length(self, length: int) -> None:
+        self.audit_chain_length.set(max(0, length))
+
+    def set_privacy_budget_remaining(self, remaining: float) -> None:
+        self.privacy_budget_remaining.set(max(0.0, remaining))
+
+    def set_frames_in_ram(self, camera_id: str, count: int) -> None:
+        self.frames_in_ram.labels(camera_id=camera_id).set(max(0, count))
 
     def set_recording_active(self, active: bool) -> None:
         self.recording_active.set(1.0 if active else 0.0)

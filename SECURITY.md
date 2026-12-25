@@ -2,7 +2,7 @@
 
 Taktview is a local-first shopfloor monitor. It is built to measure workstation occupancy, idle time, and phone-in-zone events. It is not a covert employee surveillance product.
 
-## Privacy guarantees (v0.4)
+## Privacy guarantees (v0.5)
 
 - `privacy_mode: true` is required. The process refuses to start with `privacy_mode: false`.
 - No face recognition, no face embeddings, no biometric templates.
@@ -11,6 +11,9 @@ Taktview is a local-first shopfloor monitor. It is built to measure workstation 
 - Snapshot HTTP responses are served from RAM with `Cache-Control: no-store`.
 - Tests assert that a demo pipeline run leaves no image or video files in the data directory while recording stays off.
 - Recording defaults to off. Enabling it is an operator action, is shown in the UI, and is written to the recording audit log.
+- Optical-flow takt analysis stores a scalar kinetic-energy series per workstation ROI. It does not store faces, embeddings, silhouettes, or person tracks.
+- Optional differential privacy noises shift and zone aggregates before export.
+- The BLAKE3 Merkle audit chain stores hashes of exported aggregate batches. Verify with `taktview verify-chain`.
 
 These guarantees are enforced in application code. They are not a substitute for host hardening, disk encryption, or camera VLAN isolation.
 

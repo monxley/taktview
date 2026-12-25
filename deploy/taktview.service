@@ -1,0 +1,36 @@
+[Unit]
+Description=Taktview shopfloor workstation analytics
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=taktview
+Group=taktview
+WorkingDirectory=/var/lib/taktview
+Environment=TAKTVIEW_CONFIG=/var/lib/taktview/config.yaml
+Environment=TAKTVIEW_HOST=127.0.0.1
+Environment=TAKTVIEW_PORT=8000
+ExecStart=/opt/taktview/.venv/bin/taktview
+Restart=on-failure
+RestartSec=3
+WatchdogSec=30
+TimeoutStartSec=30
+TimeoutStopSec=20
+
+# Read-only OS tree; writable state only under /var/lib/taktview.
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/taktview
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

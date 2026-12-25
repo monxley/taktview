@@ -80,6 +80,10 @@ class StationStatus:
     zone_type: ZoneType = "workstation"
     takt_s: float | None = None
     last_cycle_s: float | None = None
+    spectral_takt_s: float | None = None
+    kinetic_energy: float | None = None
+    micro_stoppage: bool | None = None
+    phase_anomaly: bool | None = None
     dwell_s: float | None = None
     machine_state: str | None = None
     area_fraction: float | None = None

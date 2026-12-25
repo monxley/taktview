@@ -6,7 +6,7 @@
 
 Taktview watches workstations for occupancy, idle time, completed kits, takt time, and danger-zone entry. It stays on your machine. Camera video is not saved unless you explicitly enable optional recording.
 
-Package version: **0.4.0**.
+Package version: **0.5.0**.
 
 ![Taktview Demo](docs/taktview-demo.gif)
 
@@ -50,8 +50,11 @@ Local Python runs bind to `127.0.0.1` by default. The Docker image sets `TAKTVIE
 
 - No face recognition and no biometric storage.
 - `privacy_mode: true` by default. Raw frames stay in RAM for inference and on-demand zone snapshots.
+- Workstation takt can also be estimated from optical-flow kinetic energy inside each ROI. Only the scalar series \(E(t)=\sum\|\mathbf{v}\|^2\) is kept; flow fields and silhouettes are discarded.
 - Persisted records are anonymized zone events and object counts.
 - Optional recording is **off by default** (`recording.enabled: false`, `recording.mode: off`). The dashboard shows `Recording OFF — no video stored` until an operator turns it on.
+- Optional \((\varepsilon,\delta)\)-differential privacy noises shift and zone aggregates before they leave the edge node.
+- Exported aggregate batches are chained into a local BLAKE3 Merkle audit log.
 
 ## Optional recording
 
@@ -100,7 +103,25 @@ v0.4.0 adds dwell timers, an HSV stack-light detector, and an empty-zone baselin
 - Empty-zone / 5S check against an operator-captured reference snapshot
 - Model license and SHA-256 guard before any ONNX load
 - CSV export and Prometheus metrics
+- Spectral takt time, micro-stoppage, and cycle-phase anomaly from ROI optical flow
+- JSON telemetry at `/api/telemetry` and `/metrics.json`
 - Optional recordings tab with privacy banner, retention, and clip list
+
+## Spectral takt, differential privacy, and the audit chain
+
+`src/taktview/spectral_takt.py` computes dense (Farneback) or sparse (Lucas-Kanade) optical flow inside each workstation polygon, reduces it to kinetic energy, and runs an STFT peak pick for the fundamental takt harmonic. Micro-stoppages are low-energy holds after a cycle has been seen. Cycle-phase anomalies fire when the latest energy-peak interval disagrees with the recovered takt.
+
+`src/taktview/dp.py` applies a Laplace or Gaussian mechanism calibrated to sensitivity, `epsilon`, and `delta`. It is off by default. Turn on `differential_privacy.enabled` before `/api/summary`, `/api/shift-report`, or `/api/export/aggregates` leave the cell. A sequential accountant spends the configured budget.
+
+`src/taktview/audit_chain.py` hashes each exported aggregate batch into `data/audit-chain.jsonl`. Verify it with:
+
+```bash
+taktview verify-chain --path data/audit-chain.jsonl
+```
+
+BLAKE3 is used through the optional `blake3` package or the bundled pure-Python implementation. SHA-256 remains a last-resort fallback.
+
+Edge appliance notes, including a systemd unit with a read-only root filesystem and watchdog restart, are in [docs/edge-appliance.md](docs/edge-appliance.md).
 
 ## Station OEE, webhook schemas, and pilot runbook
 
@@ -164,7 +185,7 @@ mypy src/taktview
 pytest
 ```
 
-Verified on this revision: `ruff check src tests`, `ruff format --check src tests`, and `mypy src/taktview` passed. Local `pytest` with `ffmpeg` available reported **181 passed, 0 skipped**. The GitHub Actions `python` job reported **180 passed, 1 skipped** because `tests/test_recording.py::test_mock_continuous_recording_and_encrypted_download` skips when `ffmpeg` is absent.
+Verified on this revision: `ruff check src tests`, `ruff format --check src tests`, and `mypy src/taktview` passed. Local `pytest` with `ffmpeg` available reported **203 passed**. The GitHub Actions `python` job may skip `tests/test_recording.py::test_mock_continuous_recording_and_encrypted_download` when `ffmpeg` is absent.
 
 ## Hardware
 

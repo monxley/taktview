@@ -7,6 +7,34 @@ database_path: data/taktview.db
 config_writable: true
 empty_zone_ref_dir: data/empty-zone-refs
 
+# Optical-flow kinetic energy + STFT takt. No faces, tracks, or silhouettes stored.
+spectral_takt:
+  enabled: true
+  flow_mode: dense
+  window: 256
+  min_hz: 0.04
+  max_hz: 1.5
+  micro_stoppage_s: 1.5
+  phase_tolerance: 0.35
+
+# Off by default so local dashboards keep exact counts. Enable before aggregates leave the cell.
+differential_privacy:
+  enabled: false
+  mechanism: gaussian
+  epsilon: 1.0
+  delta: 1.0e-5
+  duration_sensitivity: 3600.0
+  budget_epsilon: 8.0
+
+audit_chain:
+  enabled: true
+  path: ""
+
+edge:
+  ring_buffer_frames: 8
+  debug_preview_blur: false
+  debug_preview_blur_ksize: 21
+
 # Optional recording stays OFF. Video is not stored unless an operator enables it.
 recording:
   enabled: false

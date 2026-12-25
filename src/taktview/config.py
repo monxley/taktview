@@ -26,6 +26,8 @@ RecordingMode = Literal["off", "event", "continuous"]
 RecordingCodec = Literal["h264", "h265", "mjpeg", "copy", "libx264", "libx265"]
 RecordingPreset = Literal["ultrafast", "veryfast", "fast", "medium"]
 RecordingScale = Literal["", "640x360", "1280x720", "1920x1080"]
+FlowMode = Literal["dense", "sparse"]
+DpMechanism = Literal["laplace", "gaussian"]
 FORBIDDEN_RFDETR_VARIANTS = frozenset({"atto", "femto", "pico", "xl", "2xl", "xxl"})
 
 
@@ -252,6 +254,51 @@ class RecordingOverride(BaseModel):
         return value
 
 
+class SpectralTaktConfig(BaseModel):
+    enabled: bool = True
+    flow_mode: FlowMode = "dense"
+    window: int = Field(default=256, ge=16, le=4096)
+    min_hz: float = Field(default=0.04, gt=0.0, le=5.0)
+    max_hz: float = Field(default=1.5, gt=0.0, le=15.0)
+    micro_stoppage_s: float = Field(default=1.5, ge=0.2, le=120.0)
+    phase_tolerance: float = Field(default=0.35, ge=0.05, le=1.0)
+
+    @model_validator(mode="after")
+    def band_order(self) -> SpectralTaktConfig:
+        if self.max_hz <= self.min_hz:
+            raise ValueError("spectral_takt.max_hz must be > min_hz")
+        return self
+
+
+class DifferentialPrivacyConfig(BaseModel):
+    enabled: bool = False
+    mechanism: DpMechanism = "gaussian"
+    epsilon: float = Field(default=1.0, gt=0.0, le=100.0)
+    delta: float = Field(default=1e-5, ge=0.0, lt=1.0)
+    duration_sensitivity: float = Field(default=3600.0, ge=1.0, le=86400.0)
+    budget_epsilon: float = Field(default=8.0, gt=0.0, le=1000.0)
+    seed: int | None = None
+
+    @model_validator(mode="after")
+    def gaussian_needs_delta(self) -> DifferentialPrivacyConfig:
+        if self.mechanism == "gaussian" and self.delta <= 0.0:
+            raise ValueError("gaussian differential privacy requires delta > 0")
+        if self.budget_epsilon < self.epsilon:
+            raise ValueError("budget_epsilon must be >= epsilon")
+        return self
+
+
+class AuditChainConfig(BaseModel):
+    enabled: bool = True
+    path: str = ""
+
+
+class EdgeConfig(BaseModel):
+    ring_buffer_frames: int = Field(default=8, ge=1, le=120)
+    debug_preview_blur: bool = False
+    debug_preview_blur_ksize: int = Field(default=21, ge=3, le=99)
+
+
 class AppConfig(BaseModel):
     privacy_mode: bool = True
     setup_complete: bool = True
@@ -261,6 +308,12 @@ class AppConfig(BaseModel):
     object_counter: ObjectCounterConfig = Field(default_factory=ObjectCounterConfig)
     alerts: AlertConfig = Field(default_factory=AlertConfig)
     recording: RecordingConfig = Field(default_factory=RecordingConfig)
+    spectral_takt: SpectralTaktConfig = Field(default_factory=SpectralTaktConfig)
+    differential_privacy: DifferentialPrivacyConfig = Field(
+        default_factory=DifferentialPrivacyConfig
+    )
+    audit_chain: AuditChainConfig = Field(default_factory=AuditChainConfig)
+    edge: EdgeConfig = Field(default_factory=EdgeConfig)
     empty_zone_ref_dir: str = "data/empty-zone-refs"
     cameras: list[CameraConfig]
     stations: list[StationConfig]

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taktview"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local-first, privacy-by-design shopfloor workstation analytics and safety monitor."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -30,6 +30,9 @@ dev = [
   "ruff>=0.8",
   "mypy>=1.13",
   "types-PyYAML>=6.0",
+]
+audit = [
+  "blake3>=0.4",
 ]
 
 [project.scripts]
@@ -62,5 +65,5 @@ mypy_path = "src"
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["cv2", "cv2.*", "onnxruntime", "onnxruntime.*", "prometheus_client", "prometheus_client.*", "cryptography", "cryptography.*"]
+module = ["cv2", "cv2.*", "onnxruntime", "onnxruntime.*", "prometheus_client", "prometheus_client.*", "cryptography", "cryptography.*", "blake3", "blake3.*"]
 ignore_missing_imports = true
