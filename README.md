@@ -63,7 +63,8 @@ Recording is opt-in. Leave it off unless a site needs retained clips.
 
 - Login is required for the dashboard, camera previews, setup, uploads, CSV export, and `/metrics`.
 - `/api/health` only returns `{"status":"ok"}`.
-- Use HTTPS through a reverse proxy such as Caddy or Nginx when you open Taktview from anywhere other than `localhost`.
+- Local runs bind to `127.0.0.1` by default (`TAKTVIEW_HOST`). The Docker image sets `TAKTVIEW_HOST=0.0.0.0` so published container ports still work.
+- Use HTTPS through a reverse proxy such as Caddy or Nginx when you open Taktview from anywhere other than `localhost`. A non-loopback bind serves plaintext HTTP; a TLS reverse proxy is required to protect admin credentials and session cookies.
 - Optional automation token: set `TAKTVIEW_API_TOKEN` and send `Authorization: Bearer ...`.
 - Headless deploys can set `TAKTVIEW_ADMIN_USER` and `TAKTVIEW_ADMIN_PASS`. If those are set before first boot, the generated password file is not used.
 - Camera passwords are stored in `data/camera-secrets.json` with mode `0600` and are never returned by the API.

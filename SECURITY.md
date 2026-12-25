@@ -40,7 +40,7 @@ Telegram tokens and webhook URLs are read from environment variables named in co
 
 ## Honest limitations
 
-- Login is required. Put Taktview behind HTTPS (Caddy or Nginx) when it is reachable beyond localhost.
+- Login is required. Local runs bind to `127.0.0.1` by default. The Docker image sets `TAKTVIEW_HOST=0.0.0.0` so published container ports remain reachable. Put Taktview behind HTTPS (Caddy or Nginx) when it is reachable beyond localhost: a non-loopback bind is plaintext HTTP, and a TLS reverse proxy is required to protect admin credentials and session cookies.
 - `/docs`, `/redoc`, and `/openapi.json` stay disabled unless `TAKTVIEW_ENABLE_DOCS=1`.
 - Object reference photos are stored in the catalog directory. They must be pictures of the item, not people. Camera frames are still never saved unless recording is enabled.
 - Empty-zone reference snapshots are written only when an operator captures or uploads them. Paths stay under `data/empty-zone-refs` (or the configured `empty_zone_ref_dir` inside `data/`). Uploads must be JPEG or PNG and pass the same decode checks as object photos.
