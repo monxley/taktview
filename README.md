@@ -153,9 +153,6 @@ JSON Schema Draft 2020-12 webhook contracts and placeholder examples live under 
 
 `LocalDatasetCollector` stays off until an operator sets both `enabled=True` and `acknowledged_local_only=True`. Writes stay on a local directory, reject remote URLs, and store neutral JSONL metadata. Evaluate a labeled 20–50 cycle manifest with `scripts/eval_catalog.py`. Details: [docs/catalog.md](docs/catalog.md). This catalog is a library in the tree; it is not wired into the live dashboard.
 
-## Cursor security skills
-
-`.cursor/skills/` vendors 16 documentation-only security audit skills (117 markdown, license, and query files). They are review aids for contributors.
 
 ## Screenshots
 
