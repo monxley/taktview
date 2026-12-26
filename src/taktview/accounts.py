@@ -9,9 +9,12 @@ import os
 import secrets
 import sqlite3
 import string
+import sys
 import threading
 import time
 from pathlib import Path
+
+from taktview.sqliteutil import apply_sqlite_pragmas
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,10 @@ LOCKOUT_S = 60
 COOKIE_NAME = "taktview_session"
 DEFAULT_ADMIN_USER = "AdminTakt"
 PASSWORD_SYMBOLS = "!@#$%^&*-_=+"
+MIN_PASSWORD_LEN = 12
+MAX_PASSWORD_LEN = 256
+INITIAL_ADMIN_TTL_S = 24 * 60 * 60
+DUMMY_PASSWORD_HASH = ""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS admins (
@@ -70,28 +77,61 @@ def generate_password(length: int = 24) -> str:
             return password
 
 
-def hash_password(password: str, salt: bytes | None = None) -> str:
+def _check_password_length(password: str) -> None:
+    if len(password) < MIN_PASSWORD_LEN:
+        raise AuthError(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+    if len(password) > MAX_PASSWORD_LEN:
+        raise AuthError(f"Password must be at most {MAX_PASSWORD_LEN} characters.")
+
+
+def hash_password(
+    password: str,
+    salt: bytes | None = None,
+    *,
+    n: int = SCRYPT_N,
+    r: int = SCRYPT_R,
+    p: int = SCRYPT_P,
+) -> str:
+    if len(password) > MAX_PASSWORD_LEN:
+        raise AuthError(f"Password must be at most {MAX_PASSWORD_LEN} characters.")
     salt = salt or os.urandom(16)
     digest = hashlib.scrypt(
         password.encode("utf-8"),
         salt=salt,
-        n=SCRYPT_N,
-        r=SCRYPT_R,
-        p=SCRYPT_P,
+        n=n,
+        r=r,
+        p=p,
         dklen=32,
     )
-    return f"scrypt${salt.hex()}${digest.hex()}"
+    return f"scrypt${n}${r}${p}${salt.hex()}${digest.hex()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
+    if len(password) > MAX_PASSWORD_LEN:
+        return False
+    parts = stored.split("$")
     try:
-        scheme, salt_hex, digest_hex = stored.split("$", 2)
+        if len(parts) == 3:
+            scheme, salt_hex, digest_hex = parts
+            n, r, p = SCRYPT_N, SCRYPT_R, SCRYPT_P
+        elif len(parts) == 6:
+            scheme, n_s, r_s, p_s, salt_hex, digest_hex = parts
+            n, r, p = int(n_s), int(r_s), int(p_s)
+        else:
+            return False
     except ValueError:
         return False
     if scheme != "scrypt":
         return False
-    candidate = hash_password(password, bytes.fromhex(salt_hex))
+    candidate = hash_password(password, bytes.fromhex(salt_hex), n=n, r=r, p=p)
     return hmac.compare_digest(candidate, stored)
+
+
+def dummy_password_hash() -> str:
+    global DUMMY_PASSWORD_HASH
+    if not DUMMY_PASSWORD_HASH:
+        DUMMY_PASSWORD_HASH = hash_password("invalid-password-dummy")
+    return DUMMY_PASSWORD_HASH
 
 
 def hash_token(token: str) -> str:
@@ -104,11 +144,40 @@ def initial_admin_path(data_dir: str | Path) -> Path:
 
 def write_initial_admin_file(path: Path, username: str, password: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".txt.tmp")
-    tmp.write_text(f"username={username}\npassword={password}\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
+    payload = f"username={username}\npassword={password}\ncreated_at={time.time():.0f}\n".encode()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    tmp = path.with_name(path.name + ".tmp")
+    if tmp.exists():
+        tmp.unlink()
+    fd = os.open(str(tmp), flags, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     tmp.replace(path)
     os.chmod(path, 0o600)
+
+
+def initial_admin_expired(path: Path, now: float | None = None) -> bool:
+    if not path.exists():
+        return False
+    stamp = time.time() if now is None else now
+    values = read_initial_admin_file(path)
+    created_raw = values.get("created_at")
+    if created_raw:
+        try:
+            created = float(created_raw)
+        except ValueError:
+            created = path.stat().st_mtime
+    else:
+        created = path.stat().st_mtime
+    return (stamp - created) >= INITIAL_ADMIN_TTL_S
+
+
+def purge_expired_initial_admin(path: Path) -> None:
+    if initial_admin_expired(path):
+        path.unlink(missing_ok=True)
 
 
 def read_initial_admin_file(path: Path) -> dict[str, str]:
@@ -129,6 +198,7 @@ class AccountStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        apply_sqlite_pragmas(self._conn)
         self._conn.executescript(SCHEMA)
         self._ensure_must_change_column()
         self._ensure_csrf_column()
@@ -147,8 +217,7 @@ class AccountStore:
         cleaned = username.strip()
         if len(cleaned) < 1:
             raise AuthError("Please choose a username.")
-        if len(password) < 8:
-            raise AuthError("Password must be at least 8 characters.")
+        _check_password_length(password)
         with self._lock:
             if self._admin_count() > 0:
                 raise AuthError("An admin account already exists.")
@@ -175,7 +244,7 @@ class AccountStore:
                 (username.strip(),),
             ).fetchone()
         if row is None:
-            verify_password(password, hash_password("invalid-password"))
+            verify_password(password, dummy_password_hash())
             return False
         return verify_password(password, str(row["password_hash"]))
 
@@ -201,8 +270,7 @@ class AccountStore:
     ) -> str:
         if not self.authenticate(username, current_password):
             raise AuthError("Current password is incorrect.")
-        if len(new_password) < 8:
-            raise AuthError("Password must be at least 8 characters.")
+        _check_password_length(new_password)
         renamed = (new_username or username).strip() or username
         with self._lock:
             self._change_password(username, new_password, renamed)
@@ -365,11 +433,13 @@ def ensure_initial_admin(store: AccountStore, data_dir: str | Path) -> None:
     password = generate_password()
     store.create_admin(username, password, must_change=True)
     write_initial_admin_file(path, username, password)
-    print(
-        "\nTaktview first login\n"
-        f"  Username: {username}\n"
-        f"  Password: {password}\n"
-        "  Open the dashboard and set your own password.\n",
-        flush=True,
-    )
+    interactive = sys.stdout.isatty() and not os.environ.get("INVOCATION_ID")
+    if interactive:
+        print(
+            "\nTaktview first login\n"
+            f"  Username: {username}\n"
+            f"  Password: {password}\n"
+            "  Open the dashboard and set your own password.\n",
+            flush=True,
+        )
     logger.info("Wrote first-login credentials to %s", path)

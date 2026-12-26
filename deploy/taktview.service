@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 User=taktview
 Group=taktview
 WorkingDirectory=/var/lib/taktview
@@ -12,11 +12,18 @@ Environment=TAKTVIEW_CONFIG=/var/lib/taktview/config.yaml
 Environment=TAKTVIEW_HOST=127.0.0.1
 Environment=TAKTVIEW_PORT=8000
 ExecStart=/opt/taktview/.venv/bin/taktview
-Restart=on-failure
+Restart=on-watchdog
 RestartSec=3
 WatchdogSec=30
 TimeoutStartSec=30
 TimeoutStopSec=20
+UMask=0077
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=256
+CapabilityBoundingSet=
+RestrictNamespaces=true
+SystemCallFilter=@system-service
 
 # Read-only OS tree; writable state only under /var/lib/taktview.
 ProtectSystem=strict

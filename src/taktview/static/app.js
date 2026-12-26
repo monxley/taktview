@@ -50,17 +50,18 @@ async function apiFetch(url, options) {
 
 async function fetchJson(url, options) {
   const response = await apiFetch(url, options);
+  const raw = await response.text();
   if (!response.ok) {
     let detail = response.statusText;
     try {
-      const payload = await response.json();
+      const payload = JSON.parse(raw);
       detail = payload.detail || JSON.stringify(payload);
     } catch (_err) {
-      detail = await response.text();
+      detail = raw || response.statusText;
     }
     throw new Error(detail || response.statusText);
   }
-  return response.json();
+  return raw ? JSON.parse(raw) : {};
 }
 
 function setAuthPill(required) {
@@ -107,20 +108,38 @@ function canvasPoint(event) {
   return [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
 }
 
-function hitVertex(point) {
+function hitRadiusNorm(event) {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const touch = event && (event.pointerType === "touch" || event.pointerType === "pen");
+  const px = (touch ? 22 : 12) * dpr;
+  return Math.max(px / Math.max(rect.width, 1), px / Math.max(rect.height, 1));
+}
+
+function hitVertex(point, event) {
   const stations = stationsForCamera();
+  const radius = hitRadiusNorm(event);
   for (const station of stations) {
     for (let i = 0; i < station.polygon.length; i += 1) {
       const [x, y] = station.polygon[i];
       const dx = x - point[0];
       const dy = y - point[1];
-      if (Math.hypot(dx, dy) < 0.02) {
+      if (Math.hypot(dx, dy) < radius) {
         return { station, index: i };
       }
     }
   }
   return null;
 }
+
+const STATE_GLYPH = {
+  active: "▶ active",
+  idle: "❚❚ idle",
+  absent: "○ absent",
+  phone: "▣ phone",
+  intrusion: "⚠ danger",
+  danger_zone_intrusion: "⚠ danger",
+};
 
 function draw() {
   ctx.fillStyle = "#0f1214";
@@ -217,7 +236,7 @@ function renderStations(payload) {
     }
     card.dataset.state = station.state;
     card.querySelector("h3").textContent = station.name;
-    card.querySelector(".state-pill").textContent = station.state;
+    card.querySelector(".state-pill").textContent = STATE_GLYPH[station.state] || station.state;
     const takt = station.takt_s == null ? "—" : formatSeconds(station.takt_s);
     const last = station.last_cycle_s == null ? "—" : formatSeconds(station.last_cycle_s);
     let extra = `takt ${takt} · last ${last}`;
@@ -353,18 +372,24 @@ async function refreshLive() {
     const banner = recording.banner || "Recording OFF — no video stored";
     $("privacy-banner").textContent = banner;
     $("privacy-banner").dataset.state = recording.enabled ? "on" : "off";
-    const [stations, events, timeline, objects, counts] = await Promise.all([
+    const [stations, events, timeline, objects, counts, oee] = await Promise.all([
       fetchJson("/api/stations"),
-      fetchJson("/api/events?limit=40"),
-      fetchJson("/api/timeline"),
+      fetchJson("/api/events?limit=40").catch(() => ({ events: [] })),
+      fetchJson("/api/timeline").catch(() => ({ stations: [] })),
       fetchJson("/api/objects"),
       fetchJson("/api/object-counts"),
+      fetchJson("/api/oee").catch(() => ({ availability: null })),
     ]);
     state.stations = stations;
     renderStations(stations);
     renderEvents(events.events);
     renderTimeline(timeline);
     renderObjects(objects.objects || [], counts);
+    if ($("kpi-oee")) {
+      $("kpi-oee").textContent = oee.availability == null
+        ? "—"
+        : `${Math.round(oee.availability * 100)}%`;
+    }
   } catch (err) {
     $("health-label").textContent = "error";
     setStatus(String(err));
@@ -485,7 +510,7 @@ canvas.addEventListener("pointerdown", (event) => {
     draw();
     return;
   }
-  const hit = hitVertex(point);
+  const hit = hitVertex(point, event);
   if (hit) {
     state.selectedId = hit.station.id;
     state.drag = hit;
@@ -510,6 +535,9 @@ canvas.addEventListener("pointermove", (event) => {
 });
 
 canvas.addEventListener("pointerup", () => {
+  state.drag = null;
+});
+canvas.addEventListener("pointercancel", () => {
   state.drag = null;
 });
 
@@ -538,6 +566,7 @@ $("btn-save").addEventListener("click", () => {
 $("btn-apply").addEventListener("click", applyForm);
 $("btn-delete").addEventListener("click", () => {
   if (!state.selectedId) return;
+  if (!window.confirm("Delete this zone?")) return;
   state.config.stations = state.config.stations.filter((s) => s.id !== state.selectedId);
   const next = stationsForCamera()[0] || null;
   state.selectedId = next ? next.id : null;
@@ -646,6 +675,7 @@ function renderObjects(objects, counts) {
     del.className = "btn danger";
     del.textContent = "Delete";
     del.addEventListener("click", async () => {
+      if (!window.confirm("Delete this object and its photos?")) return;
       await fetchJson(`/api/objects/${item.id}`, { method: "DELETE" });
       refreshLive();
     });
@@ -818,6 +848,10 @@ function setWizardStep(step) {
   $("wizard-step-4").hidden = step !== 4;
   $("wizard-next").hidden = step === 4;
   $("wizard-start").hidden = step !== 4;
+  if ($("wizard-progress")) $("wizard-progress").textContent = `${step}/5`;
+  const demo = ($("wizard-source").value || "synthetic") === "synthetic";
+  if ($("wizard-cam-user")) $("wizard-cam-user").closest("label").hidden = demo;
+  if ($("wizard-cam-pass")) $("wizard-cam-pass").closest("label").hidden = demo;
   if (step === 2) drawWizardCanvas();
 }
 
@@ -896,6 +930,77 @@ $("wizard-start").addEventListener("click", async () => {
   }
 });
 $("btn-skip-objects").addEventListener("click", () => setWizardStep(4));
+$("wizard-close").addEventListener("click", () => showWizard(false));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    showWizard(false);
+    $("preview-overlay").hidden = true;
+  }
+});
+
+const wizardCanvas = $("wizard-canvas");
+let wizardDrag = null;
+function wizardPoint(event) {
+  const rect = wizardCanvas.getBoundingClientRect();
+  return [
+    Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+    Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+  ];
+}
+wizardCanvas.addEventListener("pointerdown", (event) => {
+  wizardDrag = wizardPoint(event);
+  wizardCanvas.setPointerCapture(event.pointerId);
+});
+wizardCanvas.addEventListener("pointermove", (event) => {
+  if (!wizardDrag) return;
+  const now = wizardPoint(event);
+  const x1 = Math.min(wizardDrag[0], now[0]);
+  const y1 = Math.min(wizardDrag[1], now[1]);
+  const x2 = Math.max(wizardDrag[0], now[0]);
+  const y2 = Math.max(wizardDrag[1], now[1]);
+  wizard.stations = [
+    {
+      id: "station-a",
+      name: $("wizard-desk").value || "Bench 1",
+      camera_id: "cam-demo",
+      zone_type: "workstation",
+      polygon: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+    },
+  ];
+  drawWizardCanvas();
+});
+wizardCanvas.addEventListener("pointerup", () => {
+  wizardDrag = null;
+});
+wizardCanvas.addEventListener("pointercancel", () => {
+  wizardDrag = null;
+});
+
+if (new URLSearchParams(window.location.search).get("view") === "tv") {
+  document.body.classList.add("tv-mode");
+}
+
+function startLiveStream() {
+  if (!window.EventSource) return;
+  try {
+    const source = new EventSource("/api/v1/stream");
+    source.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.status) {
+          $("health-label").textContent = payload.status.ok ? "ok" : "degraded";
+        }
+        if (payload.stations) {
+          renderStations({ stations: payload.stations, summary: (state.stations || {}).summary });
+        }
+      } catch (_err) {
+        /* keep polling fallback */
+      }
+    };
+  } catch (_err) {
+    /* polling remains */
+  }
+}
 
 function showTab(name) {
   $("dashboard-main").hidden = name !== "dashboard";
@@ -1075,6 +1180,7 @@ async function downloadClip(item) {
 }
 
 async function deleteClip(id) {
+  if (!window.confirm("Delete this clip?")) return;
   await fetchJson(`/api/recordings/${id}`, { method: "DELETE" });
   await loadRecordings();
 }
@@ -1126,5 +1232,6 @@ fetchJson("/api/auth/status")
   .catch(() => {
     window.location.href = "/login";
   });
+startLiveStream();
 setInterval(refreshLive, 1500);
 setInterval(loadSnapshot, 4000);

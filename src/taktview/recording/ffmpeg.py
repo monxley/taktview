@@ -53,6 +53,7 @@ SAFE_ARG = frozenset(
         "-frames:v",
         "-movflags",
         "+faststart",
+        "+frag_keyframe+empty_moov",
         "libx264",
         "libx265",
         "libopenh264",
@@ -181,7 +182,7 @@ def build_encode_argv(
         elif chosen == "mjpeg":
             quality = max(2, min(31, int(round((compression.crf - 18) * 0.8 + 2))))
             argv.extend(["-q:v", str(quality)])
-    argv.extend(["-movflags", "+faststart", str(output)])
+    argv.extend(["-movflags", "+frag_keyframe+empty_moov", str(output)])
     _assert_safe_argv(argv, output)
     return argv
 
@@ -285,8 +286,10 @@ def encode_frames(
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        start_new_session=True,
     )
     assert proc.stdin is not None
+    deadline = 120.0
     try:
         for frame in frames:
             cropped = frame[:even_h, :even_w]
@@ -295,9 +298,9 @@ def encode_frames(
             proc.stdin.write(np.ascontiguousarray(cropped).tobytes())
         proc.stdin.close()
         stderr = proc.stderr.read() if proc.stderr is not None else b""
-        code = proc.wait(timeout=120)
+        code = proc.wait(timeout=deadline)
     except Exception:
-        proc.kill()
+        _kill_process_group(proc)
         raise
     if code != 0:
         message = stderr.decode("utf-8", errors="replace")
@@ -306,3 +309,18 @@ def encode_frames(
         raise FFmpegError(f"ffmpeg encode failed: {message.strip() or code}")
     if not output.exists() or output.stat().st_size <= 0:
         raise FFmpegError("ffmpeg produced an empty recording")
+
+
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
+    import os
+    import signal
+
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        proc.kill()
+        proc.wait(timeout=5)

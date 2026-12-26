@@ -88,21 +88,19 @@ class OpenCvObjectMatcher:
             refs = self.catalog.load_reference_images(profile.id) or []
             if not refs:
                 continue
-            best = 0.0
-            best_box: tuple[float, float, float, float] | None = None
+            hits: list[tuple[float, tuple[float, float, float, float]]] = []
             for ref in refs:
-                score, local_box = _best_reference_hit(crop, ref, self._orb)
-                if score > best:
-                    best = score
-                    best_box = local_box
+                hits.extend(_reference_hits(crop, ref, self._orb))
             threshold = profile.similarity_threshold or self.default_threshold
-            if best >= threshold and best_box is not None:
+            for score, local_box in _nms(hits, iou_threshold=0.35):
+                if score < threshold:
+                    continue
                 matches.append(
                     ObjectMatch(
                         profile.id,
                         profile.name,
-                        _local_to_frame(best_box, origin, crop.shape, frame.shape),
-                        best,
+                        _local_to_frame(local_box, origin, crop.shape, frame.shape),
+                        score,
                     )
                 )
         return matches
@@ -163,6 +161,72 @@ class OnnxObjectMatcher:
         return vec / norm
 
 
+def _histogram_vector(image: np.ndarray) -> np.ndarray:
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV) if image.ndim == 3 else image
+    hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
+    vec = hist.astype(np.float32).reshape(-1)
+    norm = float(np.linalg.norm(vec)) or 1.0
+    return vec / norm
+
+
+class EmbeddingObjectMatcher:
+    name = "embedding"
+
+    def __init__(self, config: ObjectCounterConfig, catalog: ObjectCatalog) -> None:
+        from taktview.part_catalog.embeddings import EmbeddingMatcher, OnnxEmbeddingBackend
+
+        self.catalog = catalog
+        self.threshold = config.similarity_threshold
+        self.matcher = EmbeddingMatcher(similarity_threshold=max(0.5, config.similarity_threshold))
+        self.backend = None
+        path = Path(config.onnx_path)
+        if path.is_file():
+            try:
+                self.backend = OnnxEmbeddingBackend(path)
+            except Exception:  # noqa: BLE001
+                self.backend = None
+        self._localize = OpenCvObjectMatcher(catalog, config.similarity_threshold)
+        self._enroll_catalog()
+
+    def _encode(self, image: np.ndarray) -> np.ndarray:
+        if self.backend is not None:
+            return self.backend.encode(image)
+        return _histogram_vector(image)
+
+    def _enroll_catalog(self) -> None:
+        for profile in self.catalog.list_profiles():
+            for image in self.catalog.load_reference_images(profile.id) or []:
+                self.matcher.enroll(profile.id, self._encode(image))
+
+    def match(
+        self,
+        frame: np.ndarray,
+        station_id: str,
+        polygon: list[tuple[float, float]],
+        profiles: list[ObjectProfile],
+        elapsed_s: float,
+    ) -> list[ObjectMatch]:
+        localized = self._localize.match(frame, station_id, polygon, profiles, elapsed_s)
+        names = {profile.id: profile.name for profile in profiles}
+        results: list[ObjectMatch] = []
+        for hit in localized:
+            crop = _crop_norm(frame, hit.bbox)
+            if crop.size == 0:
+                continue
+            matched = self.matcher.match(self._encode(crop), timestamp=elapsed_s)
+            if matched.sku is None:
+                continue
+            results.append(
+                ObjectMatch(
+                    matched.sku,
+                    names.get(matched.sku, hit.object_name),
+                    hit.bbox,
+                    float(matched.score),
+                )
+            )
+        return results
+
+
 def build_matcher(config: ObjectCounterConfig, catalog: ObjectCatalog) -> ObjectMatcher:
     if config.backend == "mock":
         return MockObjectMatcher()
@@ -170,6 +234,8 @@ def build_matcher(config: ObjectCounterConfig, catalog: ObjectCatalog) -> Object
         return OpenCvObjectMatcher(catalog, config.similarity_threshold)
     if config.backend == "onnx":
         return OnnxObjectMatcher(config, catalog)
+    if config.backend == "embedding":
+        return EmbeddingObjectMatcher(config, catalog)
     raise ValueError(f"unknown object matcher backend: {config.backend}")
 
 
@@ -194,21 +260,84 @@ def _crop_norm(frame: np.ndarray, bbox: tuple[float, float, float, float]) -> np
 def _best_reference_hit(
     crop: np.ndarray, reference: np.ndarray, orb: cv2.ORB
 ) -> tuple[float, tuple[float, float, float, float] | None]:
-    template_score, box = _template_score(crop, reference)
-    orb_score = _orb_score(crop, reference, orb)
-    hsv_score = _hsv_score(crop, reference)
-    aspect_score = _aspect_score(crop, reference)
-    score = 0.45 * template_score + 0.25 * orb_score + 0.20 * hsv_score + 0.10 * aspect_score
-    return float(score), box
+    hits = _reference_hits(crop, reference, orb)
+    if not hits:
+        return 0.0, None
+    score, box = max(hits, key=lambda item: item[0])
+    return score, box
+
+
+def _reference_hits(
+    crop: np.ndarray, reference: np.ndarray, orb: cv2.ORB
+) -> list[tuple[float, tuple[float, float, float, float]]]:
+    boxes = _template_boxes(crop, reference)
+    orb_score, orb_box = _orb_homography(crop, reference, orb)
+    hits: list[tuple[float, tuple[float, float, float, float]]] = []
+    if orb_box is not None:
+        hits.append((_score_box(crop, reference, orb_box, orb_score), orb_box))
+    for template_score, box in boxes:
+        hits.append((_score_box(crop, reference, box, template_score), box))
+    return hits
+
+
+def _score_box(
+    crop: np.ndarray,
+    reference: np.ndarray,
+    box: tuple[float, float, float, float],
+    local_score: float,
+) -> float:
+    ch, cw = crop.shape[:2]
+    x1, y1, x2, y2 = box
+    xa, ya = max(0, int(x1 * cw)), max(0, int(y1 * ch))
+    xb, yb = min(cw, int(x2 * cw) + 1), min(ch, int(y2 * ch) + 1)
+    patch = crop[ya:yb, xa:xb]
+    if patch.size == 0:
+        return 0.0
+    hsv_score = _hsv_score(patch, reference)
+    aspect_score = _aspect_score(patch, reference)
+    return float(0.50 * local_score + 0.30 * hsv_score + 0.20 * aspect_score)
+
+
+def _nms(
+    hits: list[tuple[float, tuple[float, float, float, float]]], iou_threshold: float
+) -> list[tuple[float, tuple[float, float, float, float]]]:
+    ordered = sorted(hits, key=lambda item: item[0], reverse=True)
+    kept: list[tuple[float, tuple[float, float, float, float]]] = []
+    for score, box in ordered:
+        if any(_iou(box, other) >= iou_threshold for _s, other in kept):
+            continue
+        kept.append((score, box))
+    return kept
+
+
+def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    denom = area_a + area_b - inter
+    return inter / denom if denom > 0 else 0.0
 
 
 def _template_score(
     crop: np.ndarray, reference: np.ndarray
 ) -> tuple[float, tuple[float, float, float, float] | None]:
-    if crop.shape[0] < 8 or crop.shape[1] < 8:
+    boxes = _template_boxes(crop, reference)
+    if not boxes:
         return 0.0, None
-    best = -1.0
-    best_box: tuple[float, float, float, float] | None = None
+    score, box = max(boxes, key=lambda item: item[0])
+    return score, box
+
+
+def _template_boxes(
+    crop: np.ndarray, reference: np.ndarray
+) -> list[tuple[float, tuple[float, float, float, float]]]:
+    if crop.shape[0] < 8 or crop.shape[1] < 8:
+        return []
+    found: list[tuple[float, tuple[float, float, float, float]]] = []
     ch, cw = crop.shape[:2]
     for scale in (0.6, 0.8, 1.0, 1.2):
         tw = max(8, int(reference.shape[1] * scale * cw / max(reference.shape[1], cw)))
@@ -219,11 +348,19 @@ def _template_score(
             continue
         result = cv2.matchTemplate(crop, tmpl, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(result)
-        if max_val > best:
-            best = float(max_val)
-            x, y = max_loc
-            best_box = (x / cw, y / ch, (x + tw) / cw, (y + th) / ch)
-    return max(0.0, best), best_box
+        x, y = max_loc
+        found.append((max(0.0, float(max_val)), (x / cw, y / ch, (x + tw) / cw, (y + th) / ch)))
+        # Second peak for multi-instance: suppress the winner neighborhood and search again.
+        suppressed = result.copy()
+        x0, y0 = max(0, x - tw // 2), max(0, y - th // 2)
+        suppressed[y0 : y0 + th, x0 : x0 + tw] = 0
+        _, second, _, second_loc = cv2.minMaxLoc(suppressed)
+        if second >= 0.45:
+            sx, sy = second_loc
+            found.append(
+                (max(0.0, float(second)), (sx / cw, sy / ch, (sx + tw) / cw, (sy + th) / ch))
+            )
+    return found
 
 
 def _orb_score(crop: np.ndarray, reference: np.ndarray, orb: cv2.ORB) -> float:
@@ -233,12 +370,61 @@ def _orb_score(crop: np.ndarray, reference: np.ndarray, orb: cv2.ORB) -> float:
     _, desc_b = orb.detectAndCompute(gray_b, None)
     if desc_a is None or desc_b is None or len(desc_a) == 0 or len(desc_b) == 0:
         return 0.0
-    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
-    pairs = matcher.match(desc_a, desc_b)
-    if not pairs:
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
+    knn = matcher.knnMatch(desc_b, desc_a, k=2)
+    good = []
+    for pair in knn:
+        if len(pair) < 2:
+            continue
+        first, second = pair
+        if first.distance < 0.75 * second.distance:
+            good.append(first)
+    if len(good) < 4:
         return 0.0
-    good = [pair for pair in pairs if pair.distance < 64]
     return min(1.0, len(good) / max(8.0, min(len(desc_a), len(desc_b))))
+
+
+def _orb_homography(
+    crop: np.ndarray, reference: np.ndarray, orb: cv2.ORB
+) -> tuple[float, tuple[float, float, float, float] | None]:
+    gray_a = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    gray_b = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
+    kp_a, desc_a = orb.detectAndCompute(gray_a, None)
+    kp_b, desc_b = orb.detectAndCompute(gray_b, None)
+    if desc_a is None or desc_b is None or len(desc_a) < 4 or len(desc_b) < 4:
+        return 0.0, None
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
+    knn = matcher.knnMatch(desc_b, desc_a, k=2)
+    good = []
+    for pair in knn:
+        if len(pair) < 2:
+            continue
+        first, second = pair
+        if first.distance < 0.75 * second.distance:
+            good.append(first)
+    if len(good) < 4:
+        return 0.0, None
+    src = np.asarray([kp_b[m.queryIdx].pt for m in good], dtype=np.float32).reshape(-1, 1, 2)
+    dst = np.asarray([kp_a[m.trainIdx].pt for m in good], dtype=np.float32).reshape(-1, 1, 2)
+    matrix, inliers = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
+    if matrix is None or inliers is None:
+        return 0.0, None
+    inlier_count = int(inliers.sum())
+    if inlier_count < 4:
+        return 0.0, None
+    h, w = reference.shape[:2]
+    corners = np.asarray([[0, 0], [w, 0], [w, h], [0, h]], dtype=np.float32).reshape(-1, 1, 2)
+    projected = cv2.perspectiveTransform(corners, matrix).reshape(-1, 2)
+    xs, ys = projected[:, 0], projected[:, 1]
+    ch, cw = crop.shape[:2]
+    box = (
+        float(min(1.0, max(0.0, float(xs.min()) / cw))),
+        float(min(1.0, max(0.0, float(ys.min()) / ch))),
+        float(min(1.0, max(0.0, float(xs.max()) / cw))),
+        float(min(1.0, max(0.0, float(ys.max()) / ch))),
+    )
+    score = min(1.0, inlier_count / max(8.0, float(len(good))))
+    return score, box
 
 
 def _hsv_score(crop: np.ndarray, reference: np.ndarray) -> float:

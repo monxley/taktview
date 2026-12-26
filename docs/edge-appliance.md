@@ -23,7 +23,7 @@ The unit:
 - Runs as an unprivileged `taktview` user
 - Mounts the OS root read-only (`ProtectSystem=strict`)
 - Allows writes only under `/var/lib/taktview`
-- Restarts on failure
+- Uses `Type=notify` and `Restart=on-watchdog`
 - Uses `WatchdogSec` so a hung pipeline is killed and restarted
 - Binds the dashboard to `127.0.0.1` by default; put TLS in front if the UI leaves the cell
 
@@ -35,7 +35,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now taktview
 ```
 
-Notify systemd from the process with `WATCHDOG=1` if you wrap the service. The stock unit uses `WatchdogSec=30` together with `Restart=on-watchdog`.
+The process sends `READY=1` at startup and `WATCHDOG=1` from each live pipeline tick. The stock unit uses `WatchdogSec=30` together with `Restart=on-watchdog`.
 
 ## Read-only rootfs
 

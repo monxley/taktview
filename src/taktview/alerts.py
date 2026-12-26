@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import queue
+import threading
+from collections import deque
 from collections.abc import Callable
 
 import httpx
@@ -35,7 +39,15 @@ class AlertDispatcher:
         self._clock = clock
         self._http_post = http_post or httpx.post
         self._last_sent: dict[tuple[str, str], float] = {}
-        self.sent: list[dict[str, str]] = []
+        self.sent: deque[dict[str, str]] = deque(maxlen=256)
+        self._queue: queue.Queue[dict[str, str] | None] = queue.Queue(maxsize=64)
+        self._worker = threading.Thread(target=self._run, name="taktview-alerts", daemon=True)
+        self._worker.start()
+
+    def close(self) -> None:
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(None)
+        self._worker.join(timeout=2.0)
 
     def telegram_configured(self) -> bool:
         token = os.environ.get(self.config.telegram.bot_token_env, "").strip()
@@ -68,8 +80,21 @@ class AlertDispatcher:
             "state": state,
             "text": _alert_text(station_name, state),
         }
-        self._dispatch(payload)
+        if not self.telegram_configured() and not self.webhook_configured():
+            self._dispatch(payload)
+            return True
+        try:
+            self._queue.put_nowait(payload)
+        except queue.Full:
+            logger.warning("alert queue full; dropping %s", payload["text"])
         return True
+
+    def _run(self) -> None:
+        while True:
+            payload = self._queue.get()
+            if payload is None:
+                return
+            self._dispatch(payload)
 
     def _dispatch(self, payload: dict[str, str]) -> None:
         delivered = False

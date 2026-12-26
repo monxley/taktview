@@ -20,7 +20,10 @@ def test_merkle_root_changes_when_a_leaf_changes() -> None:
     root = merkle_root(leaves)
     tampered = [hash_bytes(b"a"), hash_bytes(b"B"), hash_bytes(b"c")]
     assert root != merkle_root(tampered)
-    assert merkle_root([hash_bytes(b"only")]) == hash_bytes(b"only")
+    from taktview.audit_chain import batch_leaves
+
+    leaves = batch_leaves({"stations": [{"station_id": "only"}]})
+    assert merkle_root(leaves) == leaves[0]
 
 
 def test_chain_appends_and_verifies(tmp_path: Path) -> None:

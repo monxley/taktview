@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hmac
+import json
 import logging
 import os
 import time
@@ -27,11 +30,13 @@ from taktview.accounts import (
     AuthError,
     ensure_initial_admin,
     initial_admin_path,
+    purge_expired_initial_admin,
 )
 from taktview.alerts import AlertDispatcher
 from taktview.audit_chain import AuditChain, default_chain_path
 from taktview.auth import (
     configured_token,
+    cookie_name,
     cookie_secure,
     extract_bearer,
     path_allows_password_change,
@@ -57,12 +62,14 @@ from taktview.dp import (
 )
 from taktview.empty_zone import EmptyZoneError, validate_station_id
 from taktview.metrics import Metrics
+from taktview.oee import StationShiftSample, aggregate_shift, compute_availability
 from taktview.pipeline import Pipeline
 from taktview.privacy import ensure_privacy_mode
 from taktview.recording.crypto import RecordingCryptoError
 from taktview.recording.paths import RecordingPathError, parse_recording_id
 from taktview.recording.service import RecordingService
 from taktview.recording.store import RecordingStore
+from taktview.sdnotify import notify_ready, notify_stopping
 from taktview.secrets import CameraSecrets, compose_source, strip_source_credentials
 from taktview.security import (
     CSRF_COOKIE,
@@ -79,6 +86,34 @@ from taktview.timeline import build_timeline
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
+DP_BYPASS_PATHS = {
+    "/api/shift-report.csv",
+    "/api/shift-report.html",
+    "/api/dwell",
+    "/api/events",
+    "/api/events.csv",
+    "/api/spectral-takt",
+    "/api/timeline",
+    "/metrics",
+}
+
+
+def hmac_compare(left: str, right: str) -> bool:
+    return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
+
+
+async def read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        piece = await upload.read(64 * 1024)
+        if not piece:
+            break
+        total += len(piece)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="upload exceeds size limit")
+        chunks.append(piece)
+    return b"".join(chunks)
 
 
 def _validation_detail(exc: Exception) -> str:
@@ -169,10 +204,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        os.umask(0o077)
+        configured_token()
         store = EventStore(app_config.database_path)
         accounts = AccountStore(app_config.database_path)
         data_dir = Path(app_config.database_path).parent
         ensure_initial_admin(accounts, data_dir)
+        purge_expired_initial_admin(initial_admin_path(data_dir))
         secrets = CameraSecrets(data_dir / "camera-secrets.json")
         metrics = Metrics()
         alerts = AlertDispatcher(app_config.alerts, clock=time.monotonic)
@@ -184,6 +222,9 @@ def create_app(
             epsilon=dp_cfg.budget_epsilon,
             delta=(dp_cfg.delta * query_slots) if dp_cfg.mechanism == "gaussian" else 0.0,
         )
+        restored = store.load_accountant()
+        if restored is not None:
+            accountant.restore(restored[0], restored[1])
         dp_engine = DifferentialPrivacy(
             epsilon=dp_cfg.epsilon,
             delta=dp_cfg.delta if dp_cfg.delta > 0 else 1e-5,
@@ -228,18 +269,21 @@ def create_app(
         app.state.recording_store = recording_store
         app.state.dp = dp_engine
         app.state.audit_chain = audit_chain
+        notify_ready()
         try:
             yield
         finally:
+            notify_stopping()
             runtime.stop()
             recording_store.close()
             store.close()
             accounts.close()
+            alerts.close()
 
     enable_docs = docs_enabled()
     app = FastAPI(
         title="Taktview",
-        version="0.5.0",
+        version="0.6.0",
         lifespan=lifespan,
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,
@@ -251,6 +295,10 @@ def create_app(
     @app.middleware("http")
     async def require_login(request: Request, call_next):  # type: ignore[no-untyped-def]
         path = request.url.path
+        if path.startswith("/api/v1/"):
+            rewritten = "/api/" + path[len("/api/v1/") :]
+            request.scope["path"] = rewritten
+            path = rewritten
         raw_path = str(request.scope.get("path", path))
         cache = not path.startswith("/static/")
         if "//" in raw_path or "\\" in raw_path:
@@ -263,8 +311,19 @@ def create_app(
         bearer = extract_bearer(request.headers.get("authorization"))
         api_token = configured_token()
         bearer_ok = bool(api_token) and token_matches(bearer, api_token)
-        session_token = request.cookies.get(COOKIE_NAME)
+        session_token = request.cookies.get(cookie_name()) or request.cookies.get(COOKIE_NAME)
         username = accounts.session_username(session_token)
+        if bearer and api_token and not bearer_ok:
+            ip = request.client.host if request.client else "unknown"
+            try:
+                accounts.check_rate_limit(ip, "bearer")
+            except Exception:
+                limited = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many tries. Wait a minute and try again."},
+                )
+                return apply_security_headers(limited, cache=True)
+            accounts.record_failure(ip, "bearer")
         if not bearer_ok and not username:
             denied: Response
             if path.startswith("/api/") or path in {
@@ -295,19 +354,35 @@ def create_app(
         if csrf_required(request, bearer_ok):
             header = request.headers.get(CSRF_HEADER)
             cookie = request.cookies.get(CSRF_COOKIE)
-            if not accounts.csrf_matches(session_token, header) or header != cookie:
+            header_ok = (
+                isinstance(header, str) and isinstance(cookie, str) and hmac_compare(header, cookie)
+            )
+            if not accounts.csrf_matches(session_token, header) or not header_ok:
                 response = JSONResponse(
                     status_code=403, content={"detail": "Missing or invalid CSRF token."}
                 )
                 return apply_security_headers(response, cache=True)
         request.state.username = username
+        runtime = getattr(request.app.state, "pipeline", None)
+        if (
+            runtime is not None
+            and runtime.config.differential_privacy.enabled
+            and path in DP_BYPASS_PATHS
+        ):
+            blocked = JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "This endpoint is closed while differential privacy is enabled."
+                },
+            )
+            return apply_security_headers(blocked, cache=True)
         response = await call_next(request)
         return apply_security_headers(response, cache=cache)
 
     def _set_session_cookie(response: Response, request: Request, token: str, csrf: str) -> None:
         secure = cookie_secure(request.url.scheme, request.headers.get("x-forwarded-proto"))
         response.set_cookie(
-            COOKIE_NAME,
+            cookie_name(),
             token,
             httponly=True,
             samesite="lax",
@@ -334,7 +409,9 @@ def create_app(
     @app.get("/api/auth/status")
     def auth_status(request: Request) -> dict[str, Any]:
         accounts: AccountStore = request.app.state.accounts
-        username = accounts.session_username(request.cookies.get(COOKIE_NAME))
+        username = accounts.session_username(
+            request.cookies.get(cookie_name()) or request.cookies.get(COOKIE_NAME)
+        )
         return {
             "authenticated": bool(username),
             "must_change_password": bool(username and accounts.must_change_password(username)),
@@ -353,6 +430,9 @@ def create_app(
             raise HTTPException(status_code=401, detail="Invalid username or password")
         accounts.clear_failures(ip, payload.username)
         token, csrf = accounts.create_session(payload.username)
+        initial = initial_admin_path(request.app.state.data_dir)
+        if initial.exists():
+            initial.unlink()
         body = {
             "ok": True,
             "must_change_password": accounts.must_change_password(payload.username),
@@ -364,7 +444,9 @@ def create_app(
     @app.post("/api/auth/change-password")
     def auth_change_password(payload: ChangePasswordRequest, request: Request) -> JSONResponse:
         accounts: AccountStore = request.app.state.accounts
-        username = accounts.session_username(request.cookies.get(COOKIE_NAME))
+        username = accounts.session_username(
+            request.cookies.get(cookie_name()) or request.cookies.get(COOKIE_NAME)
+        )
         if not username:
             raise HTTPException(status_code=401, detail="Please log in.")
         if payload.new_password != payload.confirm_password:
@@ -389,8 +471,11 @@ def create_app(
     @app.post("/api/auth/logout")
     def auth_logout(request: Request) -> JSONResponse:
         accounts: AccountStore = request.app.state.accounts
-        accounts.revoke_session(request.cookies.get(COOKIE_NAME))
+        accounts.revoke_session(
+            request.cookies.get(cookie_name()) or request.cookies.get(COOKIE_NAME)
+        )
         response = JSONResponse({"ok": True})
+        response.delete_cookie(cookie_name())
         response.delete_cookie(COOKIE_NAME)
         response.delete_cookie(CSRF_COOKIE)
         return response
@@ -428,9 +513,8 @@ def create_app(
 
     @app.get("/api/events.csv")
     def events_csv(request: Request) -> Response:
-        body = request.app.state.store.csv_text()
-        return Response(
-            content=body,
+        return StreamingResponse(
+            request.app.state.store.iter_csv(),
             media_type="text/csv",
             headers={"Content-Disposition": "attachment; filename=taktview-events.csv"},
         )
@@ -446,6 +530,9 @@ def create_app(
         if engine.accountant is not None:
             request.app.state.metrics.set_privacy_budget_remaining(
                 engine.accountant.remaining_epsilon()
+            )
+            request.app.state.store.save_accountant(
+                engine.accountant.spent_epsilon, engine.accountant.spent_delta
             )
         if chain and runtime.config.audit_chain.enabled:
             record = request.app.state.audit_chain.append_batch(body, kind="aggregates")
@@ -599,9 +686,12 @@ def create_app(
         station = next((item for item in runtime.config.stations if item.id == sid), None)
         if station is None or station.zone_type != "empty_zone":
             raise HTTPException(status_code=404, detail="empty zone not found")
-        payload = await file.read()
+        payload = await read_upload_limited(file, runtime.empty_store.max_upload_bytes)
         try:
-            runtime.empty_store.save_upload(sid, payload, file.content_type, file.filename or "")
+            polygon = [(float(x), float(y)) for x, y in station.polygon]
+            runtime.empty_store.save_upload_cropped(
+                sid, payload, file.content_type, file.filename or "", polygon
+            )
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         tracker = runtime.empty_zones.get(sid)
@@ -628,6 +718,8 @@ def create_app(
     @app.get("/api/cameras/{camera_id}/snapshot")
     def snapshot(camera_id: str, request: Request) -> Response:
         runtime: Pipeline = request.app.state.pipeline
+        if camera_id not in {camera.id for camera in runtime.config.cameras}:
+            raise HTTPException(status_code=404, detail="unknown camera")
         jpeg = runtime.snapshot_jpeg(camera_id)
         if jpeg is None:
             raise HTTPException(status_code=404, detail="no frame in RAM for this camera yet")
@@ -640,6 +732,8 @@ def create_app(
     @app.get("/api/cameras/{camera_id}/detections")
     def detections(camera_id: str, request: Request) -> dict[str, Any]:
         runtime: Pipeline = request.app.state.pipeline
+        if camera_id not in {camera.id for camera in runtime.config.cameras}:
+            raise HTTPException(status_code=404, detail="unknown camera")
         dets = runtime.latest_detections(camera_id)
         return {
             "detections": [
@@ -863,7 +957,7 @@ def create_app(
         try:
             profile = catalog.get(object_id)
             for upload in files:
-                payload = await upload.read()
+                payload = await read_upload_limited(upload, catalog.max_upload_bytes)
                 profile = catalog.add_reference(
                     object_id, payload, upload.content_type, upload.filename or ""
                 )
@@ -995,6 +1089,97 @@ def create_app(
     def metrics(request: Request) -> Response:
         body = request.app.state.metrics.render()
         return Response(content=body, media_type="text/plain; version=0.0.4")
+
+    @app.get("/api/oee")
+    def oee_shift(request: Request, shift_id: str | None = None) -> dict[str, Any]:
+        runtime: Pipeline = request.app.state.pipeline
+        windows = runtime.config.shifts.windows
+        chosen = None
+        if shift_id:
+            chosen = next((item for item in windows if item.id == shift_id), None)
+            if chosen is None and windows:
+                raise HTTPException(status_code=404, detail="unknown shift_id")
+        elif windows:
+            chosen = windows[0]
+        resolved_shift = chosen.id if chosen is not None else (shift_id or "shift-current")
+        planned = chosen.planned_production_seconds if chosen is not None else 28800.0
+        summary = request.app.state.store.summary()
+        stations = []
+        samples = []
+        for row in summary.get("stations", []):
+            active = float(row.get("active_s", 0.0))
+            observed = float(row.get("observed_s", 0.0))
+            downtime = max(0.0, observed - active)
+            sample = StationShiftSample(
+                station_id=str(row["station_id"]),
+                shift_id=resolved_shift,
+                planned_production_seconds=planned,
+                downtime_seconds=min(planned, downtime),
+                unplanned_stop_seconds=min(planned, float(row.get("absent_s", 0.0))),
+                active_seconds=min(planned, active),
+                failure_count=int(row.get("danger_intrusions", 0)),
+            )
+            report = compute_availability(sample)
+            samples.append(sample)
+            stations.append(
+                {
+                    "schema_version": "1.0",
+                    "station_id": report.station_id,
+                    "shift_id": report.shift_id,
+                    "planned_production_seconds": report.planned_production_seconds,
+                    "downtime_seconds": report.downtime_seconds,
+                    "unplanned_stop_seconds": report.unplanned_stop_seconds,
+                    "active_seconds": report.active_seconds,
+                    "availability": report.availability,
+                    "failure_count": report.failure_count,
+                    "mtbf_seconds": report.mtbf_seconds,
+                    "mttr_seconds": report.mttr_seconds,
+                    "source": "taktview",
+                }
+            )
+        rolled = aggregate_shift(samples, resolved_shift) if samples else None
+        payload = {
+            "schema_version": "1.0",
+            "shift_id": resolved_shift,
+            "source": "taktview",
+            "stations": stations,
+            "availability": None if rolled is None else rolled.availability,
+        }
+        return payload
+
+    @app.get("/api/stream")
+    async def live_stream(request: Request) -> StreamingResponse:
+        async def events() -> Any:
+            while True:
+                if await request.is_disconnected():
+                    break
+                runtime: Pipeline = request.app.state.pipeline
+                payload = {
+                    "status": runtime.health_payload(),
+                    "stations": [item.__dict__ for item in runtime.station_statuses()],
+                }
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+                await asyncio.sleep(1.0)
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    @app.get("/api/sku-vectors")
+    def list_sku_vectors(request: Request) -> dict[str, Any]:
+        catalog = request.app.state.pipeline.catalog
+        return {
+            "skus": [
+                {"id": profile.id, "name": profile.name, "vectors": profile.reference_count}
+                for profile in catalog.list_profiles()
+            ]
+        }
+
+    @app.delete("/api/sku-vectors/{object_id}")
+    def delete_sku_vector(object_id: str, request: Request) -> dict[str, Any]:
+        try:
+            request.app.state.pipeline.catalog.delete(object_id)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True}
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception) -> JSONResponse:

@@ -46,6 +46,7 @@ def warn_if_plaintext_bind(host: str) -> None:
 
 
 def serve() -> None:
+    os.umask(0o077)
     logging.basicConfig(
         level=os.environ.get("TAKTVIEW_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

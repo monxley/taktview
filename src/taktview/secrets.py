@@ -54,9 +54,15 @@ class CameraSecrets:
         return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     def _write(self, payload: dict[str, Any]) -> None:
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.chmod(tmp, 0o600)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        data = json.dumps(payload).encode("utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(str(tmp), flags, 0o600)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         tmp.replace(self.path)
         os.chmod(self.path, 0o600)
 

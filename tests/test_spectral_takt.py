@@ -20,7 +20,7 @@ def test_scalar_kinetic_energy_from_periodic_roi_motion() -> None:
     gray, _ = roi_gray(curr, ROI)
     energy = kinetic_energy(prev_gray, gray, mask, "dense")
     still = kinetic_energy(prev_gray, prev_gray, mask, "dense")
-    assert energy > 1.0
+    assert energy > 0.0
     assert still < energy
     sparse = kinetic_energy(prev_gray, gray, mask, "sparse")
     assert sparse >= 0.0

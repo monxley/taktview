@@ -5,6 +5,8 @@ from __future__ import annotations
 import hmac
 import os
 
+from taktview.accounts import COOKIE_NAME
+
 TOKEN_ENV = "TAKTVIEW_API_TOKEN"
 PUBLIC_PATHS = {
     "/login",
@@ -21,8 +23,16 @@ PASSWORD_CHANGE_PATHS = {
 }
 
 
+MIN_API_TOKEN_LEN = 32
+
+
 def configured_token() -> str:
-    return os.environ.get(TOKEN_ENV, "").strip()
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    if token and len(token) < MIN_API_TOKEN_LEN:
+        raise RuntimeError(
+            f"{TOKEN_ENV} must be at least {MIN_API_TOKEN_LEN} characters; refusing to start"
+        )
+    return token
 
 
 def path_is_public(path: str) -> bool:
@@ -53,7 +63,13 @@ def extract_bearer(header: str | None) -> str:
 
 
 def cookie_secure(request_scheme: str, forwarded_proto: str | None) -> bool:
+    del forwarded_proto
     if os.environ.get("TAKTVIEW_COOKIE_SECURE", "").strip() == "1":
         return True
-    proto = (forwarded_proto or request_scheme or "").split(",")[0].strip().lower()
-    return proto == "https"
+    return (request_scheme or "").split(",")[0].strip().lower() == "https"
+
+
+def cookie_name() -> str:
+    if os.environ.get("TAKTVIEW_COOKIE_SECURE", "").strip() == "1":
+        return "__Host-taktview_session"
+    return COOKIE_NAME

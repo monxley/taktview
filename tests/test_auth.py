@@ -86,10 +86,10 @@ def test_password_change_clears_flag_and_file(config_path: Path, monkeypatch) ->
 
 
 def test_bearer_token_works_alongside_cookies(config_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setenv("TAKTVIEW_API_TOKEN", "automation-token")
+    monkeypatch.setenv("TAKTVIEW_API_TOKEN", "automation-token-32chars-minimum!!")
     app = create_app(load_config(config_path), config_path, autostart=False)
     with TestClient(app) as client:
         assert client.get("/api/events").status_code == 401
-        headers = {"Authorization": "Bearer automation-token"}
+        headers = {"Authorization": "Bearer automation-token-32chars-minimum!!"}
         assert client.get("/api/events", headers=headers).status_code == 200
         assert client.get("/metrics", headers=headers).status_code == 200

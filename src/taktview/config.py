@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -100,7 +101,7 @@ class StationConfig(BaseModel):
 
 
 class ObjectCounterConfig(BaseModel):
-    backend: Literal["mock", "opencv", "onnx"] = "mock"
+    backend: Literal["mock", "opencv", "onnx", "embedding"] = "mock"
     catalog_dir: str = "data/object-catalog"
     min_dwell_s: float = Field(default=2.0, ge=0)
     exit_grace_s: float = Field(default=1.2, ge=0)
@@ -299,6 +300,23 @@ class EdgeConfig(BaseModel):
     debug_preview_blur_ksize: int = Field(default=21, ge=3, le=99)
 
 
+class ShiftWindow(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    start: str = "06:00"
+    end: str = "14:00"
+    planned_production_seconds: float = Field(default=28800.0, ge=0)
+
+
+class ShiftsConfig(BaseModel):
+    timezone: str = "UTC"
+    windows: list[ShiftWindow] = Field(default_factory=list)
+
+
+class RetentionEventsConfig(BaseModel):
+    max_age_days: int = Field(default=90, ge=1, le=3650)
+    max_rows: int = Field(default=500_000, ge=1000, le=10_000_000)
+
+
 class AppConfig(BaseModel):
     privacy_mode: bool = True
     setup_complete: bool = True
@@ -315,6 +333,8 @@ class AppConfig(BaseModel):
     audit_chain: AuditChainConfig = Field(default_factory=AuditChainConfig)
     edge: EdgeConfig = Field(default_factory=EdgeConfig)
     empty_zone_ref_dir: str = "data/empty-zone-refs"
+    shifts: ShiftsConfig = Field(default_factory=ShiftsConfig)
+    event_retention: RetentionEventsConfig = Field(default_factory=RetentionEventsConfig)
     cameras: list[CameraConfig]
     stations: list[StationConfig]
 
@@ -466,9 +486,18 @@ def redact_source(source: str | int) -> str:
     if isinstance(source, int):
         return f"usb:{source}"
     text = str(source)
-    if "://" not in text or "@" not in text:
+    if "://" not in text:
         return text
-    scheme, rest = text.split("://", 1)
-    creds, host = rest.rsplit("@", 1)
-    del creds
-    return f"{scheme}://***@{host}"
+    parts = urlsplit(text)
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    netloc = (
+        f"***@{host}" if parts.username or parts.password or "@" in (parts.netloc or "") else host
+    )
+    query = ""
+    if parts.query:
+        query = urlencode(
+            [(key, "***") for key, _pair in parse_qsl(parts.query, keep_blank_values=True)]
+        )
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))

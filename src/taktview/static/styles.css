@@ -5,13 +5,13 @@
   --line: #3a444c;
   --text: #e6eaed;
   --muted: #8b969e;
-  --active: #2f9e6b;
-  --absent: #c4514a;
-  --idle: #c4922a;
-  --phone: #d06a2b;
+  --active: #7dcea0;
+  --absent: #f0b4ae;
+  --idle: #e0c36a;
+  --phone: #f0b07a;
   --steel: #6d8ea3;
   --focus: #d7dee3;
-  --danger: #a33b36;
+  --danger: #ff8a80;
   --font: "Liberation Sans", "Nimbus Sans", "Segoe UI", sans-serif;
   --mono: "Liberation Mono", "Nimbus Mono", ui-monospace, monospace;
 }
@@ -365,7 +365,7 @@ main {
 .station-card[data-state="idle"] { border-left-color: var(--idle); }
 .station-card[data-state="phone"] { border-left-color: var(--phone); }
 .station-card[data-state="clear"] { border-left-color: var(--steel); }
-.station-card[data-state="intrusion"] { border-left-color: var(--absent); }
+.station-card[data-state="intrusion"] { border-left-color: var(--danger); }
 .station-card[data-state="occupied"] { border-left-color: #3d9ad1; }
 .station-card[data-state="empty"] { border-left-color: var(--steel); }
 .station-card[data-state="red"] { border-left-color: #c4514a; }
@@ -394,7 +394,7 @@ main {
 .station-card[data-state="idle"] .state-pill { color: var(--idle); }
 .station-card[data-state="phone"] .state-pill { color: var(--phone); }
 .station-card[data-state="clear"] .state-pill { color: var(--steel); }
-.station-card[data-state="intrusion"] .state-pill { color: var(--absent); }
+.station-card[data-state="intrusion"] .state-pill { color: var(--danger); }
 .station-card[data-state="occupied"] .state-pill { color: #3d9ad1; }
 .station-card[data-state="empty"] .state-pill { color: var(--steel); }
 .station-card[data-state="red"] .state-pill { color: #c4514a; }
@@ -435,11 +435,33 @@ main {
   border: 1px solid var(--line);
 }
 
-#zone-canvas {
+#zone-canvas,
+#wizard-canvas {
   display: block;
   width: 100%;
   height: auto;
   cursor: crosshair;
+  touch-action: none;
+}
+
+.btn, .tab, button {
+  min-height: 44px;
+}
+
+body.tv-mode .object-pane,
+body.tv-mode .workspace,
+body.tv-mode .tabbar,
+body.tv-mode .editor-toolbar {
+  display: none;
+}
+
+body.tv-mode .kpi-value {
+  font-size: 4rem;
+}
+
+.unsaved-badge {
+  color: var(--idle);
+  font-size: 0.8rem;
 }
 
 .editor-toolbar, .form-actions {
