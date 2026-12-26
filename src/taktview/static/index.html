@@ -63,6 +63,7 @@
         <li><span class="kpi-value" id="kpi-absent">—</span><span class="kpi-label">Absent</span></li>
         <li><span class="kpi-value" id="kpi-idle">—</span><span class="kpi-label">Idle</span></li>
         <li><span class="kpi-value" id="kpi-phone">—</span><span class="kpi-label">Phone events</span></li>
+        <li><span class="kpi-value" id="kpi-oee">—</span><span class="kpi-label">OEE availability</span></li>
       </ul>
     </section>
 
@@ -280,8 +281,12 @@
   </div>
 
   <div class="wizard-overlay" id="wizard" hidden>
-    <div class="wizard-card">
-      <h2 id="wizard-title">Setup</h2>
+    <div class="wizard-card" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
+      <div class="pane-head">
+        <h2 id="wizard-title">Setup</h2>
+        <button type="button" class="btn" id="wizard-close" aria-label="Close setup">Close</button>
+      </div>
+      <p class="hint" id="wizard-progress">1/5</p>
       <p class="hint" id="wizard-help">Pick a camera, mark the desk, then start monitoring.</p>
       <div id="wizard-step-1">
         <div class="choice-row">

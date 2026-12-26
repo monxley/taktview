@@ -15,7 +15,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
-from taktview.empty_zone import crop_zone
+from taktview.empty_zone import crop_zone, polygon_mask
 
 FlowMode = Literal["dense", "sparse"]
 
@@ -41,7 +41,7 @@ def roi_gray(
         empty = np.zeros((1, 1), dtype=np.uint8)
         return empty, empty
     gray: np.ndarray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
-    mask = np.where(gray > 0, 255, 0).astype(np.uint8)
+    mask = polygon_mask(frame, polygon, crop.shape[:2])
     if int(mask.max()) == 0:
         mask[:, :] = 255
     height, width = gray.shape[:2]
@@ -55,8 +55,13 @@ def roi_gray(
     return gray, mask
 
 
-def dense_kinetic_energy(prev_gray: np.ndarray, gray: np.ndarray, mask: np.ndarray) -> float:
-    """Farneback dense flow reduced to sum of squared speeds inside the mask."""
+def dense_kinetic_energy(
+    prev_gray: np.ndarray,
+    gray: np.ndarray,
+    mask: np.ndarray,
+    dt: float = 1.0,
+) -> float:
+    """Farneback dense flow reduced to median-cancelled kinetic energy."""
     if prev_gray.shape != gray.shape or gray.size == 0:
         return 0.0
     flow = cv2.calcOpticalFlowFarneback(
@@ -71,17 +76,18 @@ def dense_kinetic_energy(prev_gray: np.ndarray, gray: np.ndarray, mask: np.ndarr
         1.2,
         0,
     )
-    speed_sq = flow[..., 0] * flow[..., 0] + flow[..., 1] * flow[..., 1]
-    if mask.shape == speed_sq.shape:
-        speed_sq = np.where(mask > 0, speed_sq, 0.0)
-    energy = float(np.sum(speed_sq))
+    energy = _normalized_energy(flow[..., 0], flow[..., 1], mask, dt)
     del flow
-    del speed_sq
     return energy
 
 
-def sparse_kinetic_energy(prev_gray: np.ndarray, gray: np.ndarray, mask: np.ndarray) -> float:
-    """Lucas-Kanade sparse flow reduced to sum of squared track displacements."""
+def sparse_kinetic_energy(
+    prev_gray: np.ndarray,
+    gray: np.ndarray,
+    mask: np.ndarray,
+    dt: float = 1.0,
+) -> float:
+    """Lucas-Kanade sparse flow reduced to median-cancelled kinetic energy."""
     if prev_gray.shape != gray.shape or gray.size == 0:
         return 0.0
     points = cv2.goodFeaturesToTrack(
@@ -96,14 +102,39 @@ def sparse_kinetic_energy(prev_gray: np.ndarray, gray: np.ndarray, mask: np.ndar
     nxt, status, _err = cv2.calcOpticalFlowPyrLK(prev_gray, gray, points, None)
     if nxt is None or status is None:
         return 0.0
-    energy = 0.0
+    dxs: list[float] = []
+    dys: list[float] = []
     for prev_pt, next_pt, ok in zip(points, nxt, status, strict=False):
         if int(ok[0]) != 1:
             continue
-        dx = float(next_pt[0][0] - prev_pt[0][0])
-        dy = float(next_pt[0][1] - prev_pt[0][1])
-        energy += dx * dx + dy * dy
-    return energy
+        dxs.append(float(next_pt[0][0] - prev_pt[0][0]))
+        dys.append(float(next_pt[0][1] - prev_pt[0][1]))
+    if not dxs:
+        return 0.0
+    dx = np.asarray(dxs, dtype=np.float64)
+    dy = np.asarray(dys, dtype=np.float64)
+    dx = dx - float(np.median(dx))
+    dy = dy - float(np.median(dy))
+    denom = max(1, dx.size) * max(dt, 1e-3) ** 2
+    return float(np.sum(dx * dx + dy * dy) / denom)
+
+
+def _normalized_energy(
+    flow_x: np.ndarray, flow_y: np.ndarray, mask: np.ndarray, dt: float
+) -> float:
+    if mask.shape == flow_x.shape:
+        selected = mask > 0
+        vx = flow_x[selected]
+        vy = flow_y[selected]
+    else:
+        vx = flow_x.reshape(-1)
+        vy = flow_y.reshape(-1)
+    if vx.size == 0:
+        return 0.0
+    vx = vx.astype(np.float64) - float(np.median(vx))
+    vy = vy.astype(np.float64) - float(np.median(vy))
+    denom = float(vx.size) * max(dt, 1e-3) ** 2
+    return float(np.sum(vx * vx + vy * vy) / denom)
 
 
 def kinetic_energy(
@@ -111,11 +142,12 @@ def kinetic_energy(
     gray: np.ndarray,
     mask: np.ndarray,
     mode: FlowMode = "dense",
+    dt: float = 1.0,
 ) -> float:
     if mode == "sparse":
-        return sparse_kinetic_energy(prev_gray, gray, mask)
+        return sparse_kinetic_energy(prev_gray, gray, mask, dt)
     if mode == "dense":
-        return dense_kinetic_energy(prev_gray, gray, mask)
+        return dense_kinetic_energy(prev_gray, gray, mask, dt)
     raise ValueError(f"unknown flow mode: {mode}")
 
 
@@ -171,14 +203,66 @@ def stft_peak_hz(
     peak_index = int(np.argmax(band_power))
     if float(band_power[peak_index]) <= 0.0:
         return None, freqs, power
-    # Require the peak to stand above the in-band median so noise is rejected.
-    median = float(np.median(band_power[band]))
-    if median > 0 and float(band_power[peak_index]) < median * 2.0:
+    # MAD noise floor so a single loud bin is not enough on its own.
+    band_vals = band_power[band]
+    median = float(np.median(band_vals))
+    mad = float(np.median(np.abs(band_vals - median))) or 1e-12
+    if float(band_power[peak_index]) < median + 3.0 * mad:
         return None, freqs, power
-    refined = _parabolic_peak(band_power, peak_index)
+    log_power = np.log(np.maximum(band_power, 1e-18))
+    refined = _parabolic_peak(log_power, peak_index)
     df = float(freqs[1] - freqs[0]) if len(freqs) > 1 else 0.0
     peak_hz = max(min_hz, refined * df) if df > 0 else float(freqs[peak_index])
+    hps = _hps_peak_hz(power, freqs, min_hz, max_hz)
+    # If the STFT peak sits on the 2f harmonic, prefer the HPS fundamental.
+    if hps is not None and peak_hz > 0 and abs(peak_hz - 2.0 * hps) / peak_hz < 0.18:
+        peak_hz = hps
     return peak_hz, freqs, power
+
+
+def _hps_peak_hz(
+    power: np.ndarray, freqs: np.ndarray, min_hz: float, max_hz: float
+) -> float | None:
+    if power.size < 8 or freqs.size != power.size:
+        return None
+    hps = power.astype(np.float64).copy()
+    for harmonic in (2, 3):
+        compressed = power[::harmonic]
+        hps[: compressed.size] *= compressed
+    band = (freqs >= min_hz) & (freqs <= max_hz)
+    if not np.any(band):
+        return None
+    idx = int(np.argmax(np.where(band, hps, 0.0)))
+    if float(hps[idx]) <= 0.0:
+        return None
+    return float(freqs[idx])
+
+
+def resample_uniform(
+    times: np.ndarray, values: np.ndarray, sample_hz: float
+) -> tuple[np.ndarray, np.ndarray]:
+    if times.size < 2 or sample_hz <= 0:
+        return times, values
+    start = float(times[0])
+    end = float(times[-1])
+    if end <= start:
+        return times, values
+    grid = np.arange(start, end + 1e-9, 1.0 / sample_hz)
+    resampled = np.interp(grid, times, values)
+    return grid, resampled
+
+
+def flicker_alias_warning(sample_fps: float, min_hz: float, max_hz: float) -> str | None:
+    if sample_fps <= 0:
+        return None
+    # 100 Hz mains flicker aliases to |100 - k * fs|.
+    alias = abs(100.0 - round(100.0 / sample_fps) * sample_fps)
+    if min_hz <= alias <= max_hz:
+        return (
+            f"sample_fps={sample_fps:g} aliases 100 Hz mains flicker into the takt band; "
+            "choose a sample rate that keeps the alias outside min_hz..max_hz"
+        )
+    return None
 
 
 def detect_energy_peaks(energy: np.ndarray, min_distance: int) -> list[int]:
@@ -222,11 +306,16 @@ class SpectralTaktAnalyzer:
         self.phase_tolerance = max(0.05, phase_tolerance)
         self._prev_gray: np.ndarray | None = None
         self._prev_mask: np.ndarray | None = None
+        self._prev_at: float | None = None
+        self._prev_luma: float | None = None
         self._times: deque[float] = deque(maxlen=self.window)
         self._energy: deque[float] = deque(maxlen=self.window)
         self._low_since: float | None = None
         self._saw_cycle = False
         self._locked_takt_s: float | None = None
+        self._active_baseline: float | None = None
+        self._phase_hits = 0
+        self.flicker_warning = flicker_alias_warning(self.sample_hz, self.min_hz, self.max_hz)
         self.last_energy = 0.0
         self.last_snapshot = SpectralSnapshot(
             station_id=station_id,
@@ -242,11 +331,15 @@ class SpectralTaktAnalyzer:
     def reset(self) -> None:
         self._prev_gray = None
         self._prev_mask = None
+        self._prev_at = None
+        self._prev_luma = None
         self._times.clear()
         self._energy.clear()
         self._low_since = None
         self._saw_cycle = False
         self._locked_takt_s = None
+        self._active_baseline = None
+        self._phase_hits = 0
         self.last_energy = 0.0
 
     def observe_energy(self, now: float, energy: float) -> SpectralSnapshot:
@@ -265,10 +358,21 @@ class SpectralTaktAnalyzer:
     ) -> SpectralSnapshot:
         gray, mask = roi_gray(frame, polygon)
         energy = 0.0
+        dt = 1.0 / self.sample_hz
+        if self._prev_at is not None:
+            dt = max(1e-3, now - self._prev_at)
+        luma = float(np.mean(gray)) if gray.size else 0.0
+        flicker = (
+            self._prev_luma is not None and abs(luma - self._prev_luma) > 18.0 and energy == 0.0
+        )
         if self._prev_gray is not None and self._prev_mask is not None:
-            energy = kinetic_energy(self._prev_gray, gray, mask, self.flow_mode)
+            energy = kinetic_energy(self._prev_gray, gray, mask, self.flow_mode, dt=dt)
+        if flicker:
+            energy *= 0.25
         self._prev_gray = gray
         self._prev_mask = mask
+        self._prev_at = now
+        self._prev_luma = luma
         return self.observe_energy(now, energy)
 
     def _sample_hz(self) -> float:
@@ -281,7 +385,10 @@ class SpectralTaktAnalyzer:
 
     def _analyze(self, now: float) -> SpectralSnapshot:
         energy = np.asarray(self._energy, dtype=np.float64)
+        times = np.asarray(self._times, dtype=np.float64)
         sample_hz = self._sample_hz()
+        if times.size == energy.size and times.size >= 8:
+            _grid, energy = resample_uniform(times, energy, sample_hz)
         peak_hz, _freqs, _power = stft_peak_hz(
             energy,
             sample_hz,
@@ -289,6 +396,14 @@ class SpectralTaktAnalyzer:
             max_hz=self.max_hz,
         )
         takt_s = (1.0 / peak_hz) if peak_hz and peak_hz > 0 else None
+        peak_interval = self._median_peak_interval(energy, sample_hz, takt_s)
+        if (
+            peak_interval is not None
+            and peak_interval > 0
+            and (takt_s is None or abs(takt_s - peak_interval) / peak_interval > 0.2)
+        ):
+            takt_s = peak_interval
+            peak_hz = 1.0 / peak_interval
         if takt_s is not None:
             self._saw_cycle = True
             if self._locked_takt_s is None:
@@ -298,6 +413,9 @@ class SpectralTaktAnalyzer:
         locked = self._locked_takt_s if self._locked_takt_s is not None else takt_s
         micro = self._micro_stoppage(now, energy, locked)
         anomaly, interval = self._phase_anomaly(energy, sample_hz, locked)
+        if locked is not None:
+            takt_s = locked
+            peak_hz = 1.0 / locked if locked > 0 else peak_hz
         return SpectralSnapshot(
             station_id=self.station_id,
             kinetic_energy=self.last_energy,
@@ -313,7 +431,14 @@ class SpectralTaktAnalyzer:
         if energy.size < 8 or not self._saw_cycle:
             self._low_since = None
             return False
-        baseline = float(np.median(energy))
+        if self.last_energy > 0:
+            if self._active_baseline is None:
+                self._active_baseline = self.last_energy
+            elif self.last_energy >= (self._active_baseline * 0.5):
+                self._active_baseline = 0.9 * self._active_baseline + 0.1 * self.last_energy
+        baseline = (
+            self._active_baseline if self._active_baseline is not None else float(np.median(energy))
+        )
         floor = max(1e-6, baseline * 0.18)
         if self.last_energy <= floor:
             if self._low_since is None:
@@ -336,13 +461,40 @@ class SpectralTaktAnalyzer:
     ) -> tuple[bool, float | None]:
         if takt_s is None or energy.size < 12 or sample_hz <= 0:
             return False, None
-        min_distance = max(2, int(round(0.45 * takt_s * sample_hz)))
+        interval = self._peak_interval(energy, sample_hz, takt_s)
+        if interval is None:
+            return False, None
+        deviation = abs(interval - takt_s) / takt_s
+        if deviation > self.phase_tolerance:
+            self._phase_hits += 1
+        else:
+            self._phase_hits = 0
+        return self._phase_hits >= 2, interval
+
+    def _peak_interval(
+        self, energy: np.ndarray, sample_hz: float, takt_s: float | None
+    ) -> float | None:
+        if energy.size < 12 or sample_hz <= 0:
+            return None
+        guess = takt_s if takt_s is not None else 2.0
+        min_distance = max(2, int(round(0.45 * guess * sample_hz)))
         peaks = detect_energy_peaks(energy, min_distance)
         if len(peaks) < 2:
-            return False, None
-        interval = (peaks[-1] - peaks[-2]) / sample_hz
-        deviation = abs(interval - takt_s) / takt_s
-        return deviation > self.phase_tolerance, interval
+            return None
+        return (peaks[-1] - peaks[-2]) / sample_hz
+
+    def _median_peak_interval(
+        self, energy: np.ndarray, sample_hz: float, takt_s: float | None
+    ) -> float | None:
+        if energy.size < 12 or sample_hz <= 0:
+            return None
+        del takt_s
+        min_distance = max(2, int(round(0.35 * sample_hz)))
+        peaks = detect_energy_peaks(energy, min_distance)
+        if len(peaks) < 2:
+            return None
+        intervals = [(peaks[i] - peaks[i - 1]) / sample_hz for i in range(1, len(peaks))]
+        return float(np.median(np.asarray(intervals, dtype=np.float64)))
 
 
 def render_periodic_roi_frame(

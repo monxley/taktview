@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import queue
+import shutil
 import threading
 import time
 import uuid
@@ -111,6 +114,15 @@ class RecordingService:
         self.last_error: str | None = None
         self.key_warning: str | None = None
         self._autostart = autostart
+        self._encode_queue: queue.Queue[
+            tuple[str, str, str, list[_BufferedFrame], RecordingConfig, int | None] | None
+        ] = queue.Queue(maxsize=8)
+        self._encode_thread: threading.Thread | None = None
+        self._paused_low_disk = False
+        self._max_frames_per_camera = 240
+        self._max_frames_global = 960
+        self._max_open_events = 8
+        self._cleanup_orphans()
         if autostart:
             self.start()
 
@@ -120,11 +132,20 @@ class RecordingService:
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="taktview-recording", daemon=True)
         self._thread.start()
+        if self._encode_thread is None or not self._encode_thread.is_alive():
+            self._encode_thread = threading.Thread(
+                target=self._encode_loop, name="taktview-encode", daemon=True
+            )
+            self._encode_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+        with contextlib.suppress(queue.Full):
+            self._encode_queue.put_nowait(None)
+        if self._encode_thread is not None:
+            self._encode_thread.join(timeout=8.0)
         with self._lock:
             cameras = list(self._cameras.values())
         for state in cameras:
@@ -152,6 +173,10 @@ class RecordingService:
         resolved = resolve_camera_recording(self.config, camera_id)
         if not resolved.enabled or resolved.mode == "off":
             return
+        if self._disk_too_low():
+            self._paused_low_disk = True
+            return
+        self._paused_low_disk = False
         max_fps = resolved.compression.max_fps
         min_interval = 1.0 / max_fps if max_fps else 0.0
         ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
@@ -169,6 +194,9 @@ class RecordingService:
             state.ring.append(item)
             while state.ring and (clock - state.ring[0].captured_at) > keep_for:
                 state.ring.popleft()
+            while len(state.ring) > self._max_frames_per_camera:
+                state.ring.popleft()
+            self._enforce_global_cap()
             if resolved.mode == "continuous":
                 if state.continuous_started is None:
                     state.continuous_started = clock
@@ -187,7 +215,7 @@ class RecordingService:
                 state.continuous = []
                 state.continuous_started = clock
         for event in finished_events:
-            self._finalize_clip(
+            self._enqueue_finalize(
                 camera_id,
                 event.station_id,
                 "event",
@@ -197,7 +225,7 @@ class RecordingService:
             )
         if continuous_frames:
             station_id = self._default_station(camera_id)
-            self._finalize_clip(camera_id, station_id, "continuous", continuous_frames, resolved)
+            self._enqueue_finalize(camera_id, station_id, "continuous", continuous_frames, resolved)
 
     def notify_event(
         self,
@@ -218,6 +246,8 @@ class RecordingService:
                 for frame in state.ring
                 if (clock - frame.captured_at) <= resolved.pre_event_seconds
             ]
+            if len(state.events) >= self._max_open_events:
+                return
             state.events.append(
                 _OpenEvent(
                     station_id=station_id,
@@ -241,6 +271,8 @@ class RecordingService:
                 f"Recording ON — {enc}, retention {retention.max_age_hours}h / "
                 f"{retention.max_disk_mb} MB"
             )
+            if self._paused_low_disk:
+                banner = "Recording paused — low disk; analytics stay live"
         error = self.last_error
         if enabled and not ffmpeg_ok:
             error = error or "ffmpeg is not installed; recording cannot encode clips"
@@ -560,6 +592,90 @@ class RecordingService:
             self._active_names.discard(plain_name)
             self._active_names.discard(plain_name.replace(".mp4", ".tktv.enc"))
             self._refresh_metrics()
+
+    def _enqueue_finalize(
+        self,
+        camera_id: str,
+        station_id: str,
+        mode: str,
+        frames: list[_BufferedFrame],
+        resolved: RecordingConfig,
+        trigger_event_id: int | None = None,
+    ) -> None:
+        if self._encode_thread is None or not self._encode_thread.is_alive():
+            self._finalize_clip(
+                camera_id,
+                station_id,
+                mode,
+                frames,
+                resolved,
+                trigger_event_id=trigger_event_id,
+            )
+            return
+        job = (camera_id, station_id, mode, frames, resolved, trigger_event_id)
+        try:
+            self._encode_queue.put_nowait(job)
+        except queue.Full:
+            self._fail("recording encode queue is full")
+
+    def _encode_loop(self) -> None:
+        while True:
+            job = self._encode_queue.get()
+            if job is None:
+                return
+            camera_id, station_id, mode, frames, resolved, trigger_event_id = job
+            self._finalize_clip(
+                camera_id,
+                station_id,
+                mode,
+                frames,
+                resolved,
+                trigger_event_id=trigger_event_id,
+            )
+
+    def _disk_too_low(self) -> bool:
+        try:
+            usage = shutil.disk_usage(self.data_dir if self.data_dir.exists() else Path("."))
+        except OSError:
+            return False
+        if usage.total <= 0:
+            return False
+        free_ratio = usage.free / float(usage.total)
+        return free_ratio < 0.12
+
+    def _enforce_global_cap(self) -> None:
+        total = 0
+        for state in self._cameras.values():
+            total += len(state.ring) + len(state.continuous)
+            for event in state.events:
+                total += len(event.frames)
+        if total <= self._max_frames_global:
+            return
+        for state in self._cameras.values():
+            while state.ring and total > self._max_frames_global:
+                state.ring.popleft()
+                total -= 1
+
+    def _cleanup_orphans(self) -> None:
+        try:
+            root = resolve_storage_dir(self.config.recording.storage_dir, self.data_dir)
+        except Exception:  # noqa: BLE001
+            return
+        if not root.exists():
+            return
+        known = {str(row["filename"]) for row in self.store.active_rows()}
+        for path in root.iterdir():
+            if path.is_symlink() or not path.is_file():
+                continue
+            name = path.name
+            orphan = name.endswith(".tmp") or (
+                (name.endswith(".mp4") or name.endswith(".tktv.enc")) and name not in known
+            )
+            if orphan:
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
 
     def _fail(self, message: str) -> None:
         self.last_error = message

@@ -100,6 +100,9 @@ class CameraHealth:
     last_error: str | None = None
     reconnects: int = 0
     frames: int = 0
+    state: str = "connecting"
+    last_frame_at: float | None = None
+    frame_age_s: float | None = None
 
 
 @dataclass

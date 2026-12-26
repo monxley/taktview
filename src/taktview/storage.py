@@ -14,6 +14,7 @@ from typing import Any
 
 from taktview.models import WORKSTATION_STATES, EventRecord, EventState
 from taktview.security import csv_safe
+from taktview.sqliteutil import CheckpointClock, apply_sqlite_pragmas
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -50,7 +51,23 @@ class EventStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        apply_sqlite_pragmas(self._conn)
         self._conn.executescript(SCHEMA)
+        self._conn.commit()
+        self._checkpoint = CheckpointClock()
+        self._ensure_privacy_tables()
+
+    def _ensure_privacy_tables(self) -> None:
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS privacy_accountant (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                spent_epsilon REAL NOT NULL,
+                spent_delta REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            """
+        )
         self._conn.commit()
 
     def close(self) -> None:
@@ -77,6 +94,7 @@ class EventStore:
             ),
         )
         self._conn.commit()
+        self._checkpoint.maybe(self._conn)
 
     def recent(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
@@ -224,23 +242,101 @@ class EventStore:
         return buffer.getvalue()
 
     def csv_text(self) -> str:
+        return "".join(self.iter_csv())
+
+    def iter_csv(self) -> Iterable[str]:
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(
             ["timestamp", "camera_id", "station_id", "state", "duration_s", "metadata_json"]
         )
-        for event in self.all_events():
-            writer.writerow(
-                [
-                    csv_safe(event["timestamp"]),
-                    csv_safe(event["camera_id"]),
-                    csv_safe(event["station_id"]),
-                    csv_safe(event["state"]),
-                    f"{event['duration_s']:.3f}",
-                    json.dumps(event["metadata"], separators=(",", ":")),
-                ]
+        yield buffer.getvalue()
+        offset = 0
+        page = 500
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    """
+                    SELECT timestamp, camera_id, station_id, state, duration_s, metadata_json
+                    FROM events ORDER BY id ASC LIMIT ? OFFSET ?
+                    """,
+                    (page, offset),
+                ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                event = _row_to_dict(row)
+                buffer = io.StringIO()
+                writer = csv.writer(buffer)
+                writer.writerow(
+                    [
+                        csv_safe(event["timestamp"]),
+                        csv_safe(event["camera_id"]),
+                        csv_safe(event["station_id"]),
+                        csv_safe(event["state"]),
+                        f"{event['duration_s']:.3f}",
+                        json.dumps(event["metadata"], separators=(",", ":")),
+                    ]
+                )
+                yield buffer.getvalue()
+            offset += page
+
+    def prune_retention(self, *, max_age_days: int, max_rows: int) -> int:
+        cutoff = datetime.now(UTC).timestamp() - (max_age_days * 86400)
+        cutoff_iso = datetime.fromtimestamp(cutoff, tz=UTC).replace(microsecond=0).isoformat()
+        cutoff_iso = cutoff_iso.replace("+00:00", "Z")
+        removed = 0
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM events WHERE timestamp < ?", (cutoff_iso,))
+            removed += int(cursor.rowcount or 0)
+            count = int(self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+            extra = max(0, count - max_rows)
+            if extra:
+                self._conn.execute(
+                    "DELETE FROM events WHERE id IN ("
+                    "SELECT id FROM events ORDER BY id ASC LIMIT ?)",
+                    (extra,),
+                )
+                removed += extra
+            self._conn.commit()
+        return removed
+
+    def load_accountant(self) -> tuple[float, float] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT spent_epsilon, spent_delta FROM privacy_accountant WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                return None
+            return float(row["spent_epsilon"]), float(row["spent_delta"])
+
+    def save_accountant(self, spent_epsilon: float, spent_delta: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO privacy_accountant (id, spent_epsilon, spent_delta, updated_at)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    spent_epsilon = excluded.spent_epsilon,
+                    spent_delta = excluded.spent_delta,
+                    updated_at = excluded.updated_at
+                """,
+                (spent_epsilon, spent_delta, datetime.now(UTC).timestamp()),
             )
-        return buffer.getvalue()
+            self._conn.commit()
+
+    def events_in_window(self, start_iso: str, end_iso: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT timestamp, camera_id, station_id, state, duration_s, metadata_json
+                FROM events
+                WHERE timestamp >= ? AND timestamp < ?
+                ORDER BY id ASC
+                """,
+                (start_iso, end_iso),
+            ).fetchall()
+            return [_row_to_dict(row) for row in rows]
 
     def summary(self, station_ids: Iterable[str] | None = None) -> dict[str, Any]:
         events = self.all_events()
@@ -259,8 +355,9 @@ class EventStore:
             raw_duration = event.get("duration_s")
             if raw_duration is None:
                 continue
+            clipped = min(86400.0, max(0.0, float(raw_duration)))
             if state in WORKSTATION_STATES:
-                bucket[f"{state}_s"] += float(raw_duration)
+                bucket[f"{state}_s"] += clipped
             if state == "phone":
                 bucket["phone_events"] += 1.0
             if state == "danger_zone_intrusion":

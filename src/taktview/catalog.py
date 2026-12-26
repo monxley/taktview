@@ -191,4 +191,8 @@ def decode_reference_image(
         raise CatalogError("could not decode reference photo")
     if image.shape[0] < 16 or image.shape[1] < 16:
         raise CatalogError("reference photo is too small")
+    if image.shape[0] > 4096 or image.shape[1] > 4096:
+        raise CatalogError("reference photo dimensions exceed 4096 pixels")
+    if int(image.shape[0]) * int(image.shape[1]) > 16_000_000:
+        raise CatalogError("reference photo pixel count is too large")
     return image

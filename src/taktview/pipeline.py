@@ -14,7 +14,13 @@ from typing import Any
 import numpy as np
 
 from taktview.alerts import AlertDispatcher
-from taktview.capture import OpenCapture, ReconnectingCapture, SyntheticHandle, default_open_capture
+from taktview.capture import (
+    CameraReader,
+    OpenCapture,
+    ReconnectingCapture,
+    SyntheticHandle,
+    default_open_capture,
+)
 from taktview.catalog import ObjectCatalog
 from taktview.config import AppConfig, StationConfig, source_kind
 from taktview.counter import CountTracker
@@ -36,6 +42,7 @@ from taktview.privacy import ensure_privacy_mode, scan_persisted_frames
 from taktview.recording.paths import resolve_storage_dir
 from taktview.recording.service import RecordingService
 from taktview.ring_buffer import FrameRingBuffer
+from taktview.sdnotify import notify_watchdog
 from taktview.secrets import CameraSecrets
 from taktview.spectral_takt import SpectralTaktAnalyzer
 from taktview.stack_light import StackLightTracker
@@ -135,6 +142,13 @@ class Pipeline:
             )
             for camera in config.cameras
         }
+        self.readers: dict[str, CameraReader] = {}
+        self._commands: list[tuple[str, object]] = []
+        self._command_lock = threading.Lock()
+        self._camera_states: dict[str, str] = {camera.id: "connecting" for camera in config.cameras}
+        self._camera_live_at: dict[str, float] = {}
+        self._privacy_scan_at = 0.0
+        self._autostart = autostart
         now = self._clock()
         self.machines: dict[str, StationStateMachine] = {
             station.id: StationStateMachine(station, now)
@@ -198,6 +212,7 @@ class Pipeline:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._start_readers()
         self._thread = threading.Thread(target=self._run, name="taktview-pipeline", daemon=True)
         self._thread.start()
 
@@ -205,6 +220,7 @@ class Pipeline:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+        self._stop_readers()
         self.flush_open_states()
         if self.recording is not None:
             self.recording.stop()
@@ -213,6 +229,7 @@ class Pipeline:
 
     def tick_once(self) -> None:
         """Process one sample from every camera. Used by tests and the worker loop."""
+        self._drain_commands()
         now = self._clock()
         elapsed = self.elapsed()
         with self._lock:
@@ -220,11 +237,30 @@ class Pipeline:
             stations = list(self.config.stations)
         for camera in cameras:
             capture = self.captures[camera.id]
-            frame = capture.read()
+            reader = self.readers.get(camera.id)
+            if reader is not None:
+                frame = reader.take_latest()
+                if frame is None:
+                    frame = reader.peek_latest()
+            else:
+                frame = capture.read()
+            capture.refresh_state(now)
             self.metrics.set_camera_fps(camera.id, capture.fps)
             self.metrics.sync_capture_counters(camera.id, capture.errors, capture.reconnects)
+            previous = self._camera_states.get(camera.id, "connecting")
+            current = capture.state
+            if previous != "down" and current == "down":
+                self.store.insert(
+                    make_event(camera.id, camera.id, "absent", 0.0, {"event": "camera_down"})
+                )
+            if previous == "down" and current == "live":
+                self.store.insert(
+                    make_event(camera.id, camera.id, "active", 0.0, {"event": "camera_up"})
+                )
+            self._camera_states[camera.id] = current
             if frame is None:
                 continue
+            self._camera_live_at[camera.id] = now
             if self.recording is not None:
                 self.recording.ingest_frame(camera.id, frame, now)
             t0 = time.perf_counter()
@@ -258,7 +294,17 @@ class Pipeline:
                 self._update_station(station, detections, now)
                 self._update_objects(station, frame, now, elapsed)
         self.last_tick_at = time.time()
-        self._assert_privacy()
+        notify_watchdog()
+        if (now - self._privacy_scan_at) >= 5.0:
+            self._assert_privacy()
+            self._privacy_scan_at = now
+            try:
+                self.store.prune_retention(
+                    max_age_days=self.config.event_retention.max_age_days,
+                    max_rows=self.config.event_retention.max_rows,
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("event retention failed")
 
     def snapshot_jpeg(self, camera_id: str) -> bytes | None:
         """Encode the latest RAM frame as JPEG. Never written to disk."""
@@ -274,6 +320,10 @@ class Pipeline:
                 )
             if frame is None:
                 frame = self._frames.get(camera_id)
+            if frame is None:
+                reader = self.readers.get(camera_id)
+                if reader is not None:
+                    frame = reader.peek_latest()
             if frame is None:
                 return None
             ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
@@ -306,7 +356,7 @@ class Pipeline:
                         name=station.name,
                         state=tracker.state,  # type: ignore[arg-type]
                         state_since=tracker.state_entered_at,
-                        duration_s=tracker.duration_s(now),
+                        duration_s=self._frozen_duration(station.camera_id, tracker, now),
                         occupied=tracker.occupied,
                         phone=False,
                         motion=0.0,
@@ -325,7 +375,7 @@ class Pipeline:
                         name=station.name,
                         state=dwell_tracker.state,  # type: ignore[arg-type]
                         state_since=dwell_tracker.state_entered_at,
-                        duration_s=dwell_tracker.duration_s(now),
+                        duration_s=self._frozen_duration(station.camera_id, dwell_tracker, now),
                         occupied=dwell_tracker.occupied,
                         phone=False,
                         motion=0.0,
@@ -343,7 +393,7 @@ class Pipeline:
                         name=station.name,
                         state=light.state,
                         state_since=light.state_entered_at,
-                        duration_s=light.duration_s(now),
+                        duration_s=self._frozen_duration(station.camera_id, light, now),
                         occupied=light.state != "off",
                         phone=False,
                         motion=0.0,
@@ -361,7 +411,7 @@ class Pipeline:
                         name=station.name,
                         state=empty_tracker.state,  # type: ignore[arg-type]
                         state_since=empty_tracker.state_entered_at,
-                        duration_s=empty_tracker.duration_s(now),
+                        duration_s=self._frozen_duration(station.camera_id, empty_tracker, now),
                         occupied=empty_tracker.state == "obstructed",
                         phone=False,
                         motion=0.0,
@@ -382,7 +432,7 @@ class Pipeline:
                     name=station.name,
                     state=machine.state,
                     state_since=machine.state_entered_at,
-                    duration_s=machine.duration_s(now),
+                    duration_s=self._station_duration(station.camera_id, machine, now),
                     occupied=obs.occupied,
                     phone=obs.phone,
                     motion=obs.motion,
@@ -408,16 +458,26 @@ class Pipeline:
                     camera_id=camera.id,
                     name=camera.name,
                     source_kind=source_kind(camera.source),
-                    connected=capture.connected,
+                    connected=capture.connected and capture.state == "live",
                     fps=capture.fps,
                     last_error=capture.last_error,
                     reconnects=capture.reconnects,
                     frames=capture.frames,
+                    state=capture.state,
+                    last_frame_at=capture.last_frame_at,
+                    frame_age_s=capture.frame_age_s(),
                 )
             )
         return health
 
     def apply_camera_secrets(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            with self._command_lock:
+                self._commands.append(("secrets", None))
+            return
+        self._apply_camera_secrets_now()
+
+    def _apply_camera_secrets_now(self) -> None:
         secrets = getattr(self, "secrets", None)
         if secrets is None:
             return
@@ -435,6 +495,14 @@ class Pipeline:
                 )
 
     def apply_config(self, config: AppConfig) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            with self._command_lock:
+                self._commands.append(("config", config))
+            return
+        self._apply_config_now(config)
+
+    def _apply_config_now(self, config: AppConfig) -> None:
+        self._stop_readers()
         with self._lock:
             self.config = config
         for capture in self.captures.values():
@@ -469,9 +537,11 @@ class Pipeline:
             resolve_empty_zone_dir(config.empty_zone_ref_dir, data_dir)
         )
         self.replace_stations(config.stations)
-        self.apply_camera_secrets()
+        self._apply_camera_secrets_now()
         if self.recording is not None:
             self.recording.apply_config(config)
+        if self._thread is not None and self._thread.is_alive():
+            self._start_readers()
 
     def replace_stations(self, stations: list[StationConfig]) -> None:
         now = self._clock()
@@ -599,9 +669,18 @@ class Pipeline:
 
     def health_payload(self) -> dict[str, Any]:
         cameras = self.camera_health()
-        connected = all(c.connected or c.frames > 0 for c in cameras) if cameras else False
+        live = (
+            all(
+                c.connected
+                and c.state == "live"
+                and (c.frame_age_s is None or c.frame_age_s <= 5.0)
+                for c in cameras
+            )
+            if cameras
+            else False
+        )
         return {
-            "ok": connected and self.detector_error is None,
+            "ok": live and self.detector_error is None,
             "privacy_mode": self.config.privacy_mode,
             "detector": getattr(self.detector, "name", "unknown"),
             "detector_error": self.detector_error,
@@ -627,6 +706,37 @@ class Pipeline:
 
     def _interruptible_sleep(self, seconds: float) -> None:
         self._stop.wait(seconds)
+
+    def _start_readers(self) -> None:
+        for camera_id, capture in self.captures.items():
+            reader = CameraReader(capture)
+            self.readers[camera_id] = reader
+            reader.start()
+
+    def _stop_readers(self) -> None:
+        readers = list(self.readers.values())
+        self.readers = {}
+        for reader in readers:
+            reader.stop()
+
+    def _drain_commands(self) -> None:
+        with self._command_lock:
+            pending = list(self._commands)
+            self._commands.clear()
+        for kind, payload in pending:
+            if kind == "config" and isinstance(payload, AppConfig):
+                self._apply_config_now(payload)
+            elif kind == "secrets":
+                self._apply_camera_secrets_now()
+
+    def _frozen_duration(self, camera_id: str, tracker: Any, now: float) -> float:
+        stamp = now
+        if self._camera_states.get(camera_id) in {"down", "stale"}:
+            stamp = self._camera_live_at.get(camera_id, now)
+        return float(tracker.duration_s(stamp))
+
+    def _station_duration(self, camera_id: str, machine: StationStateMachine, now: float) -> float:
+        return self._frozen_duration(camera_id, machine, now)
 
     def _default_opener(self, source: str | int) -> Any:
         if isinstance(source, str) and source.strip().lower() in {"synthetic", "demo"}:
@@ -817,6 +927,12 @@ class Pipeline:
         area: float | None = None
         if reference is not None:
             polygon = [(float(x), float(y)) for x, y in station.polygon]
+            detections = self.latest_detections(station.camera_id)
+            person_inside = any(
+                det.label == "person" and detection_in_zone(det, polygon) for det in detections
+            )
+            if person_inside:
+                return
             current = crop_zone(frame, polygon)
             area = changed_area_fraction(current, reference, station.empty_pixel_delta)
         transition = tracker.update(now, area, reference is not None)
@@ -890,6 +1006,8 @@ class Pipeline:
         data_root = Path(self.config.database_path).parent
         catalog_root = Path(self.config.object_counter.catalog_dir).resolve()
         ignore = [catalog_root]
+        collector_dir = catalog_root / "collector"
+        ignore.append(collector_dir)
         with contextlib.suppress(Exception):
             ignore.append(resolve_storage_dir(self.config.recording.storage_dir, data_root))
         with contextlib.suppress(Exception):

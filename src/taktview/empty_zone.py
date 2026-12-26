@@ -69,6 +69,25 @@ def crop_zone(frame: np.ndarray, polygon: list[tuple[float, float]]) -> np.ndarr
     return crop
 
 
+def polygon_mask(
+    frame: np.ndarray, polygon: list[tuple[float, float]], crop_shape: tuple[int, int]
+) -> np.ndarray:
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = polygon_bbox(polygon)
+    xa, ya = max(0, int(x1 * w)), max(0, int(y1 * h))
+    mask = np.zeros(crop_shape, dtype=np.uint8)
+    points = np.array(
+        [[int(round(x * w)) - xa, int(round(y * h)) - ya] for x, y in polygon],
+        dtype=np.int32,
+    )
+    if len(points) >= 3:
+        cv2.fillPoly(mask, [points], 255)
+    if mask.shape != crop_shape:
+        resized = cv2.resize(mask, (crop_shape[1], crop_shape[0]), interpolation=cv2.INTER_NEAREST)
+        mask = np.asarray(resized, dtype=np.uint8)
+    return mask
+
+
 def changed_area_fraction(
     current: np.ndarray,
     reference: np.ndarray,
@@ -79,9 +98,19 @@ def changed_area_fraction(
     resized = cv2.resize(current, (reference.shape[1], reference.shape[0]))
     gray_a = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
     gray_b = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
-    delta = cv2.absdiff(gray_a, gray_b)
-    changed = delta >= pixel_delta
-    return float(np.count_nonzero(changed)) / float(changed.size or 1)
+    # Illumination-normalize with a local median so a global light shift is ignored.
+    blur_a = cv2.medianBlur(gray_a, 5)
+    blur_b = cv2.medianBlur(gray_b, 5)
+    norm_a = cv2.subtract(gray_a, blur_a)
+    norm_b = cv2.subtract(gray_b, blur_b)
+    delta = cv2.absdiff(norm_a, norm_b)
+    raw = cv2.absdiff(gray_a, gray_b)
+    changed = ((delta >= max(8, pixel_delta // 2)) | (raw >= pixel_delta)).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    opened = cv2.morphologyEx(changed, cv2.MORPH_OPEN, kernel)
+    mask = (gray_b > 0) | (gray_a > 0)
+    denom = int(np.count_nonzero(mask)) or 1
+    return float(np.count_nonzero(opened[mask])) / float(denom)
 
 
 class EmptyZoneStore:
@@ -122,6 +151,17 @@ class EmptyZoneStore:
     ) -> Path:
         image = decode_reference_image(payload, content_type, filename, self.max_upload_bytes)
         return self.save_image(station_id, image)
+
+    def save_upload_cropped(
+        self,
+        station_id: str,
+        payload: bytes,
+        content_type: str | None,
+        filename: str,
+        polygon: list[tuple[float, float]],
+    ) -> Path:
+        image = decode_reference_image(payload, content_type, filename, self.max_upload_bytes)
+        return self.save_image(station_id, crop_zone(image, polygon))
 
     def metadata(self, station_id: str) -> dict[str, object]:
         path = reference_path(self.root, station_id)

@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from taktview.sqliteutil import apply_sqlite_pragmas
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recordings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,6 +50,7 @@ class RecordingStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        apply_sqlite_pragmas(self._conn)
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 

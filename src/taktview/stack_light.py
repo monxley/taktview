@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from typing import Literal
 
@@ -9,6 +10,7 @@ import cv2
 import numpy as np
 
 from taktview.config import StationConfig
+from taktview.empty_zone import crop_zone, polygon_mask
 from taktview.geometry import polygon_bbox
 
 StackLightState = Literal["red", "yellow", "green", "off"]
@@ -31,15 +33,20 @@ def classify_stack_light(
     min_fraction: float = 0.12,
 ) -> tuple[StackLightState, float]:
     """Return the dominant lit color inside the ROI, or off."""
-    roi = crop_roi(frame, polygon)
+    roi = crop_zone(frame, polygon)
     if roi.size == 0:
         return "off", 0.0
+    mask = polygon_mask(frame, polygon, roi.shape[:2])
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     hue = hsv[:, :, 0]
     sat = hsv[:, :, 1]
     val = hsv[:, :, 2]
-    lit = (sat >= min_saturation) & (val >= min_value)
-    total = float(hue.size) or 1.0
+    inside = mask > 0
+    total = float(np.count_nonzero(inside)) or 1.0
+    core = inside & (val >= max(min_value, 200)) & (sat <= 40)
+    halo = inside & ~core
+    sample = halo if int(np.count_nonzero(core)) > 0 else inside
+    lit = sample & (sat >= min_saturation) & (val >= min_value)
     red = lit & ((hue <= 10) | (hue >= 170))
     yellow = lit & (hue >= 18) & (hue <= 38)
     green = lit & (hue >= 40) & (hue <= 90)
@@ -70,6 +77,8 @@ class StackLightTracker:
         self._candidate: StackLightState = "off"
         self._candidate_since = now
         self.last_confidence = 0.0
+        self.blinking = False
+        self._duty: deque[tuple[float, bool]] = deque()
 
     def duration_s(self, now: float) -> float:
         return max(0.0, now - self.state_entered_at)
@@ -87,6 +96,15 @@ class StackLightTracker:
             min_value=self.station.stack_min_value,
         )
         self.last_confidence = confidence
+        lit = observed != "off"
+        self._duty.append((now, lit))
+        while self._duty and (now - self._duty[0][0]) > 2.0:
+            self._duty.popleft()
+        if len(self._duty) >= 4:
+            on_frac = sum(1 for _t, flag in self._duty if flag) / float(len(self._duty))
+            self.blinking = 0.2 <= on_frac <= 0.8
+        else:
+            self.blinking = False
         if observed != self._candidate:
             self._candidate = observed
             self._candidate_since = now

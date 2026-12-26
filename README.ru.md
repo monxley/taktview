@@ -6,7 +6,7 @@
 
 Taktview следит за рабочими местами: занятость, простой, собранные комплекты, время такта и вход в опасную зону. Всё остаётся на вашей машине. Видео с камеры не сохраняется, пока вы явно не включите опциональную запись.
 
-Версия пакета: **0.5.0**.
+Версия пакета: **0.6.0**.
 
 ![Демонстрация Taktview](docs/taktview-demo.gif)
 
@@ -35,7 +35,7 @@ docker compose up --build
 Затем:
 
 1. Откройте [http://localhost:8000](http://localhost:8000).
-2. Войдите с одноразовым именем пользователя `AdminTakt` и уникальным паролем, который напечатал установщик (он же лежит в `data/initial-admin.txt`).
+2. Войдите с одноразовым именем пользователя `AdminTakt` и уникальным паролем из `data/initial-admin.txt`. Интерактивный терминал также печатает этот пароль; службы systemd и другие non-TTY процессы его не печатают.
 3. Задайте свой пароль.
 4. Оставьте встроенное демо или в мастере Setup выберите камеру, отметьте стол и опасный проход.
 5. Смотрите живую панель, время такта и счётчик коробок.
@@ -74,8 +74,9 @@ docker compose up --build
 - `/api/health` возвращает только `{"status":"ok"}`.
 - Локальный запуск по умолчанию слушает `127.0.0.1` (`TAKTVIEW_HOST`). Образ Docker задаёт `TAKTVIEW_HOST=0.0.0.0`, чтобы опубликованные порты контейнера продолжали работать.
 - Используйте HTTPS через reverse proxy вроде Caddy или Nginx, если открываете Taktview не только с `localhost`. Bind вне loopback (`0.0.0.0`, `::` или LAN IP) отдаёт обычный HTTP и пишет предупреждение в лог; TLS reverse proxy нужен, чтобы защитить учётные данные администратора и cookie сессии.
-- Опциональный токен автоматизации: задайте `TAKTVIEW_API_TOKEN` и отправляйте `Authorization: Bearer ...`.
-- Для headless-развёртывания можно задать `TAKTVIEW_ADMIN_USER` и `TAKTVIEW_ADMIN_PASS`. Если они заданы до первого запуска, сгенерированный файл пароля не используется.
+- Опциональный токен автоматизации: задайте `TAKTVIEW_API_TOKEN` длиной не меньше 32 символов и отправляйте `Authorization: Bearer ...`.
+- Для headless-развёртывания можно задать `TAKTVIEW_ADMIN_USER` и `TAKTVIEW_ADMIN_PASS` (от 12 символов). Если они заданы до первого запуска, сгенерированный файл пароля не используется.
+- За TLS задайте `TAKTVIEW_COOKIE_SECURE=1`, чтобы cookie сессии использовали префикс `__Host-`.
 - Пароли камер хранятся в `data/camera-secrets.json` с режимом `0600` и никогда не возвращаются API.
 - GitHub Actions CI задаёт верхнеуровневые `permissions: contents: read`.
 - См. [SECURITY.md](SECURITY.md).
@@ -135,11 +136,11 @@ BLAKE3 берётся из опционального пакета `blake3` ил
 
 ### Edge-appliance
 
-`deploy/taktview.service` — unit systemd для цехового устройства: непривилегированный пользователь `taktview`, `ProtectSystem=strict`, чтобы корень ОС оставался только для чтения, запись только в `/var/lib/taktview`, `Restart=on-failure` и `WatchdogSec=30`. Дерево приложения лежит в `/opt/taktview`. Подробности, включая чеклист read-only rootfs, — в [docs/edge-appliance.md](docs/edge-appliance.md).
+`deploy/taktview.service` — unit systemd для цехового устройства: непривилегированный пользователь `taktview`, `Type=notify`, `ProtectSystem=strict`, чтобы корень ОС оставался только для чтения, запись только в `/var/lib/taktview`, `Restart=on-watchdog` и `WatchdogSec=30`. Живой тик пайплайна отправляет `WATCHDOG=1`. Дерево приложения лежит в `/opt/taktview`. Подробности, включая чеклист read-only rootfs, — в [docs/edge-appliance.md](docs/edge-appliance.md). Ограничения монокулярной камеры описаны в [docs/cv-limits.md](docs/cv-limits.md).
 
 ## OEE станции, схемы webhook и регламент пилота
 
-`src/taktview/oee.py` — автономный калькулятор доступности станции и смены: плановое время производства, простой, внеплановые остановки, активное время, availability, MTBF/MTTR и агрегация смены. Нулевое плановое время возвращает availability `null`. Метрики остаются на уровне станции или смены. Этот модуль не подключён к живой панели.
+`src/taktview/oee.py` — калькулятор доступности станции и смены: плановое время производства, простой, внеплановые остановки, активное время, availability, MTBF/MTTR и агрегация смены. Нулевое плановое время возвращает availability `null`. Метрики остаются на уровне станции или смены. Живой API отдаёт `GET /api/oee?shift_id=`, на панели есть карточка доступности OEE. Окна смен задаются в `shifts` в `config.yaml`.
 
 Контракты webhook JSON Schema Draft 2020-12 и примеры с заглушками лежат в `schemas/` для событий производства и простоя 1C, payload оповещений и задач Bitrix24 и сводок OEE смены MES/ERP. Подробности: [docs/integrations.md](docs/integrations.md). Этот репозиторий поставляет контракты; коннекторы 1C / Bitrix24 / MES остаются опциональными платными дополнениями.
 
@@ -149,9 +150,9 @@ BLAKE3 берётся из опционального пакета `blake3` ил
 
 ## Каталог эмбеддингов и сборщик с явным согласием
 
-`taktview.part_catalog` — отдельный каталог эмбеддингов, не фотокаталог из `taktview.catalog`. `EmbeddingMatcher` заносит L2-нормализованные векторы по SKU и сопоставляет их косинусным сходством. `OnnxEmbeddingBackend` загружает ONNX-файл в стиле DINOv2 или MobileNet, который даёт оператор; весов энкодера здесь нет.
+`taktview.part_catalog` — каталог эмбеддингов, не фотокаталог из `taktview.catalog`. Чтобы сопоставлять векторы SKU на живом счётчике, задайте `object_counter.backend: embedding`. `EmbeddingMatcher` заносит L2-нормализованные векторы по SKU и сопоставляет их косинусным сходством. `OnnxEmbeddingBackend` загружает ONNX-файл в стиле DINOv2 или MobileNet, который даёт оператор; весов энкодера здесь нет.
 
-`LocalDatasetCollector` остаётся выключенным, пока оператор не задаст и `enabled=True`, и `acknowledged_local_only=True`. Запись идёт только в локальный каталог, удалённые URL отклоняются, метаданные хранятся нейтральным JSONL. Оцените размеченный манифест на 20–50 циклов через `scripts/eval_catalog.py`. Подробности: [docs/catalog.md](docs/catalog.md). Этот каталог — библиотека в дереве; к живой панели он не подключён.
+`LocalDatasetCollector` остаётся выключенным, пока оператор не задаст и `enabled=True`, и `acknowledged_local_only=True`. Запись идёт только в локальный каталог, удалённые URL отклоняются, метаданные хранятся нейтральным JSONL. Проверки приватности учитывают файлы сборщика `sample-*.bin`. Оцените размеченный манифест на 20–50 циклов через `scripts/eval_catalog.py`. Подробности: [docs/catalog.md](docs/catalog.md).
 
 
 ## Скриншоты
@@ -220,7 +221,7 @@ curl -s -c cookies.txt -H 'Content-Type: application/json' \
 # {"ok":true,"must_change_password":false}
 ```
 
-Для сборщика метрик задайте `TAKTVIEW_API_TOKEN=<YOUR_TOKEN>` до запуска сервера и отправляйте `Authorization: Bearer <YOUR_TOKEN>` вместо cookie.
+Для сборщика метрик задайте `TAKTVIEW_API_TOKEN=<YOUR_TOKEN_AT_LEAST_32_CHARS>` до запуска сервера и отправляйте `Authorization: Bearer <YOUR_TOKEN_AT_LEAST_32_CHARS>` вместо cookie. Старые маршруты `/api/...` остаются; `/api/v1/...` — та же поверхность. Живая панель может подписаться на `GET /api/v1/stream`.
 
 ### 1. STFT-такт по оптическому потоку в ROI рабочего места
 
@@ -240,7 +241,7 @@ spectral_takt:
 ROI — это полигоны рабочих мест (`zone_type: workstation`). Когда окно заполнилось:
 
 ```sh
-curl -s -b cookies.txt http://127.0.0.1:8000/api/spectral-takt
+curl -s -b cookies.txt http://127.0.0.1:8000/api/v1/spectral-takt
 ```
 
 ```json
@@ -290,7 +291,7 @@ audit_chain:
 ```
 
 ```sh
-curl -s -b cookies.txt http://127.0.0.1:8000/api/export/aggregates
+curl -s -b cookies.txt http://127.0.0.1:8000/api/v1/export/aggregates
 ```
 
 Числовые поля в выгрузке зашумлены, поэтому с дашбордом они не совпадут. Блоки приватности и аудита из этого ответа:
@@ -315,7 +316,7 @@ curl -s -b cookies.txt http://127.0.0.1:8000/api/export/aggregates
 ```
 
 ```sh
-curl -s -b cookies.txt http://127.0.0.1:8000/api/shift-report
+curl -s -b cookies.txt http://127.0.0.1:8000/api/v1/shift-report
 ```
 
 ```json

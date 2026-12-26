@@ -55,6 +55,11 @@ def scan_persisted_frames(root: Path, ignore_roots: list[Path] | None = None) ->
         if any(resolved == item or item in resolved.parents for item in ignored):
             continue
         suffix = path.suffix.lower()
-        if suffix in FRAME_SUFFIXES or path.name.endswith(".tktv.enc"):
+        if (
+            suffix in FRAME_SUFFIXES
+            or path.name.endswith(".tktv.enc")
+            or path.name.startswith("sample-")
+            and path.suffix.lower() == ".bin"
+        ):
             found.append(path)
     return found

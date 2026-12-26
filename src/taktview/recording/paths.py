@@ -83,8 +83,11 @@ def resolve_recording_file(storage_root: Path, relative_name: str) -> Path:
         raise RecordingPathError("invalid recording filename")
     if Path(relative_name).name != relative_name:
         raise RecordingPathError("invalid recording filename")
+    unresolved = storage_root / relative_name
+    if unresolved.exists() and unresolved.is_symlink():
+        raise RecordingPathError("recording path escaped storage_dir")
     root = storage_root.resolve()
-    candidate = (root / relative_name).resolve()
+    candidate = unresolved.resolve()
     if candidate.parent != root:
         raise RecordingPathError("recording path escaped storage_dir")
     if candidate.exists() and candidate.is_symlink():

@@ -126,6 +126,7 @@ class EmbeddingMatcher:
     duplicate_window_s: float = 1.5
     _references: dict[str, list[np.ndarray]] = field(default_factory=dict)
     _last_counted: dict[str, float] = field(default_factory=dict)
+    _last_seen: dict[str, float] = field(default_factory=dict)
 
     def enroll(self, sku: str, vector: np.ndarray) -> None:
         cleaned = sku.strip()
@@ -154,9 +155,12 @@ class EmbeddingMatcher:
         counted = True
         if timestamp is not None and self.duplicate_window_s > 0.0:
             previous = self._last_counted.get(best_sku)
+            # Continuous presence: keep suppressing while the same SKU stays in view.
             if previous is not None and (timestamp - previous) < self.duplicate_window_s:
                 suppressed = True
                 counted = False
+        if timestamp is not None:
+            self._last_seen[best_sku] = timestamp
         if counted and timestamp is not None:
             self._last_counted[best_sku] = timestamp
         return MatchResult(

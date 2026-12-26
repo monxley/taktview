@@ -6,7 +6,7 @@
 
 Taktview watches workstations for occupancy, idle time, completed kits, takt time, and danger-zone entry. It stays on your machine. Camera video is not saved unless you explicitly enable optional recording.
 
-Package version: **0.5.0**.
+Package version: **0.6.0**.
 
 ![Taktview Demo](docs/taktview-demo.gif)
 
@@ -35,7 +35,7 @@ docker compose up --build
 Then:
 
 1. Open [http://localhost:8000](http://localhost:8000).
-2. Log in with the one-time username `AdminTakt` and the unique password printed by the installer (also in `data/initial-admin.txt`).
+2. Log in with the one-time username `AdminTakt` and the unique password from `data/initial-admin.txt`. Interactive terminals also print that password; systemd and other non-TTY services do not.
 3. Set your own password.
 4. Keep the built-in demo, or use the Setup wizard to pick a camera, mark a desk, and mark a danger aisle.
 5. Watch the live dashboard, takt time, and box counter.
@@ -74,8 +74,9 @@ Recording is opt-in. Leave it off unless a site needs retained clips.
 - `/api/health` only returns `{"status":"ok"}`.
 - Local runs bind to `127.0.0.1` by default (`TAKTVIEW_HOST`). The Docker image sets `TAKTVIEW_HOST=0.0.0.0` so published container ports still work.
 - Use HTTPS through a reverse proxy such as Caddy or Nginx when you open Taktview from anywhere other than `localhost`. A non-loopback bind (`0.0.0.0`, `::`, or a LAN IP) serves plaintext HTTP and logs a warning; a TLS reverse proxy is required to protect admin credentials and session cookies.
-- Optional automation token: set `TAKTVIEW_API_TOKEN` and send `Authorization: Bearer ...`.
-- Headless deploys can set `TAKTVIEW_ADMIN_USER` and `TAKTVIEW_ADMIN_PASS`. If those are set before first boot, the generated password file is not used.
+- Optional automation token: set `TAKTVIEW_API_TOKEN` to at least 32 characters and send `Authorization: Bearer ...`.
+- Headless deploys can set `TAKTVIEW_ADMIN_USER` and `TAKTVIEW_ADMIN_PASS` (12+ characters). If those are set before first boot, the generated password file is not used.
+- Set `TAKTVIEW_COOKIE_SECURE=1` behind TLS so session cookies use the `__Host-` prefix.
 - Camera passwords are stored in `data/camera-secrets.json` with mode `0600` and are never returned by the API.
 - GitHub Actions CI sets top-level `permissions: contents: read`.
 - See [SECURITY.md](SECURITY.md).
@@ -135,11 +136,11 @@ Authenticated endpoints:
 
 ### Edge appliance
 
-`deploy/taktview.service` is a systemd unit for a shopfloor box: unprivileged `taktview` user, `ProtectSystem=strict` so the OS root stays read-only, writes only under `/var/lib/taktview`, `Restart=on-failure`, and `WatchdogSec=30`. The application tree lives in `/opt/taktview`. Details, including a read-only rootfs checklist, are in [docs/edge-appliance.md](docs/edge-appliance.md).
+`deploy/taktview.service` is a systemd unit for a shopfloor box: unprivileged `taktview` user, `Type=notify`, `ProtectSystem=strict` so the OS root stays read-only, writes only under `/var/lib/taktview`, `Restart=on-watchdog`, and `WatchdogSec=30`. The live pipeline tick sends `WATCHDOG=1`. The application tree lives in `/opt/taktview`. Details, including a read-only rootfs checklist, are in [docs/edge-appliance.md](docs/edge-appliance.md). Monocular camera limits are in [docs/cv-limits.md](docs/cv-limits.md).
 
 ## Station OEE, webhook schemas, and pilot runbook
 
-`src/taktview/oee.py` is a pure station/shift availability calculator: planned production time, downtime, unplanned stops, active time, availability, MTBF/MTTR, and shift aggregation. Zero planned time returns `null` availability. Metrics stay at station or shift level. The helper is not wired into the live dashboard.
+`src/taktview/oee.py` is a station/shift availability calculator: planned production time, downtime, unplanned stops, active time, availability, MTBF/MTTR, and shift aggregation. Zero planned time returns `null` availability. Metrics stay at station or shift level. The live API exposes `GET /api/oee?shift_id=` and the dashboard shows an OEE availability card. Configure shift windows under `shifts` in `config.yaml`.
 
 JSON Schema Draft 2020-12 webhook contracts and placeholder examples live under `schemas/` for 1C production/downtime events, Bitrix24 alert/task payloads, and MES/ERP shift OEE summaries. Details: [docs/integrations.md](docs/integrations.md). This repository ships the contracts; 1C / Bitrix24 / MES connectors remain optional paid extras.
 
@@ -149,9 +150,9 @@ JSON Schema Draft 2020-12 webhook contracts and placeholder examples live under 
 
 ## Embedding catalog and consent-gated collector
 
-`taktview.part_catalog` is a standalone embedding catalog, separate from the photo catalog in `taktview.catalog`. `EmbeddingMatcher` enrolls L2-normalized vectors per SKU and matches with cosine similarity. `OnnxEmbeddingBackend` loads an operator-supplied DINOv2- or MobileNet-style ONNX file; no encoder weights ship here.
+`taktview.part_catalog` is an embedding catalog, separate from the photo catalog in `taktview.catalog`. Set `object_counter.backend: embedding` to match SKU vectors on the live counter. `EmbeddingMatcher` enrolls L2-normalized vectors per SKU and matches with cosine similarity. `OnnxEmbeddingBackend` loads an operator-supplied DINOv2- or MobileNet-style ONNX file; no encoder weights ship here.
 
-`LocalDatasetCollector` stays off until an operator sets both `enabled=True` and `acknowledged_local_only=True`. Writes stay on a local directory, reject remote URLs, and store neutral JSONL metadata. Evaluate a labeled 20–50 cycle manifest with `scripts/eval_catalog.py`. Details: [docs/catalog.md](docs/catalog.md). This catalog is a library in the tree; it is not wired into the live dashboard.
+`LocalDatasetCollector` stays off until an operator sets both `enabled=True` and `acknowledged_local_only=True`. Writes stay on a local directory, reject remote URLs, and store neutral JSONL metadata. Privacy scans treat `sample-*.bin` collector files as persisted samples. Evaluate a labeled 20–50 cycle manifest with `scripts/eval_catalog.py`. Details: [docs/catalog.md](docs/catalog.md).
 
 
 ## Screenshots
@@ -220,7 +221,7 @@ curl -s -c cookies.txt -H 'Content-Type: application/json' \
 # {"ok":true,"must_change_password":false}
 ```
 
-For a scraper, set `TAKTVIEW_API_TOKEN=<YOUR_TOKEN>` before starting the server and send `Authorization: Bearer <YOUR_TOKEN>` instead of the cookie.
+For a scraper, set `TAKTVIEW_API_TOKEN=<YOUR_TOKEN_AT_LEAST_32_CHARS>` before starting the server and send `Authorization: Bearer <YOUR_TOKEN_AT_LEAST_32_CHARS>` instead of the cookie. Legacy `/api/...` routes stay available; `/api/v1/...` is the same surface. Live dashboards can subscribe to `GET /api/v1/stream`.
 
 ### 1. Optical-flow STFT takt on a workstation ROI
 
@@ -240,7 +241,7 @@ spectral_takt:
 The workstation polygons (`zone_type: workstation`) are the ROIs. After the window fills:
 
 ```sh
-curl -s -b cookies.txt http://127.0.0.1:8000/api/spectral-takt
+curl -s -b cookies.txt http://127.0.0.1:8000/api/v1/spectral-takt
 ```
 
 ```json
@@ -290,7 +291,7 @@ audit_chain:
 ```
 
 ```sh
-curl -s -b cookies.txt http://127.0.0.1:8000/api/export/aggregates
+curl -s -b cookies.txt http://127.0.0.1:8000/api/v1/export/aggregates
 ```
 
 Numeric fields in the export are noised, so they will not match the dashboard. The privacy and audit blocks of that response:
@@ -315,7 +316,7 @@ Numeric fields in the export are noised, so they will not match the dashboard. T
 ```
 
 ```sh
-curl -s -b cookies.txt http://127.0.0.1:8000/api/shift-report
+curl -s -b cookies.txt http://127.0.0.1:8000/api/v1/shift-report
 ```
 
 ```json

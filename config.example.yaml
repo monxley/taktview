@@ -1,4 +1,4 @@
-# Taktview v0.4 — copy to config.yaml or let the container seed /app/data/config.yaml.
+# Taktview v0.6 — copy to config.yaml or let the container seed /app/data/config.yaml.
 # Tokens belong in environment variables, never in this file.
 
 privacy_mode: true
@@ -34,6 +34,18 @@ edge:
   ring_buffer_frames: 8
   debug_preview_blur: false
   debug_preview_blur_ksize: 21
+
+shifts:
+  timezone: UTC
+  windows:
+    - id: shift-day
+      start: "06:00"
+      end: "14:00"
+      planned_production_seconds: 28800
+
+event_retention:
+  max_age_days: 90
+  max_rows: 500000
 
 # Optional recording stays OFF. Video is not stored unless an operator enables it.
 recording:

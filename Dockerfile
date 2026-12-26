@@ -10,7 +10,8 @@ WORKDIR /app
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libglib2.0-0 ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /app --shell /usr/sbin/nologin taktview
 
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
@@ -19,8 +20,10 @@ COPY docker/entrypoint.sh /entrypoint.sh
 
 RUN pip install --no-cache-dir . \
     && chmod +x /entrypoint.sh \
-    && mkdir -p /app/data /app/models
+    && mkdir -p /app/data /app/models \
+    && chown -R taktview:taktview /app
 
+USER taktview
 EXPOSE 8000
 VOLUME ["/app/data"]
 ENTRYPOINT ["/entrypoint.sh"]
