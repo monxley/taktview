@@ -12,6 +12,20 @@ Taktview следит за рабочими местами: занятость, 
 
 Полный разбор: [docs/taktview-demo.mp4](docs/taktview-demo.mp4)
 
+## Установка
+
+```bash
+pipx install taktview
+```
+
+или:
+
+```bash
+pip install taktview
+```
+
+Консольная команда `taktview` запускает панель. Укажите конфиг через `TAKTVIEW_CONFIG` или запустите команду из каталога, где есть `config.yaml` либо `config.example.yaml`.
+
 ## Быстрый старт (около 2 минут)
 
 Linux или macOS:

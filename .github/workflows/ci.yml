@@ -29,6 +29,51 @@ jobs:
       - name: Pytest
         run: pytest
 
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and check distributions
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*
+      - name: Reject unexpected sdist or wheel contents
+        run: |
+          python - <<'PY'
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          forbidden_parts = {"tests", "docs", "models", "schemas", "scripts"}
+          forbidden_suffixes = {".onnx", ".mp4", ".gif", ".png", ".bin"}
+
+          def check(name: str) -> None:
+              path = Path(name)
+              if any(part in forbidden_parts for part in path.parts):
+                  raise SystemExit(f"unexpected path in distribution: {name}")
+              if path.suffix.lower() in forbidden_suffixes:
+                  raise SystemExit(f"unexpected binary in distribution: {name}")
+
+          sdist = next(Path("dist").glob("*.tar.gz"))
+          wheel = next(Path("dist").glob("*.whl"))
+          with tarfile.open(sdist, "r:gz") as archive:
+              for member in archive.getmembers():
+                  check(member.name)
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+              for name in names:
+                  check(name)
+              static = [name for name in names if "/static/" in name or name.startswith("taktview/static/")]
+              if not static:
+                  raise SystemExit("wheel is missing taktview static assets")
+          print(f"checked {sdist.name} and {wheel.name}")
+          PY
+
   docker:
     runs-on: ubuntu-latest
     steps:

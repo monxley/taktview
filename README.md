@@ -12,6 +12,20 @@ Package version: **0.6.0**.
 
 Full walkthrough: [docs/taktview-demo.mp4](docs/taktview-demo.mp4)
 
+## Install
+
+```bash
+pipx install taktview
+```
+
+or:
+
+```bash
+pip install taktview
+```
+
+The `taktview` console script starts the dashboard. Point it at a config file with `TAKTVIEW_CONFIG`, or run it from a directory that contains `config.yaml` or `config.example.yaml`.
+
 ## Quickstart (about 2 minutes)
 
 Linux or macOS:
